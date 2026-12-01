@@ -46,13 +46,13 @@ VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
 !include FileFunc.nsh
 
 ; ---- pages ----------------------------------------------------------------------------------
-!define MUI_ICON "${ASSETS}/sciplayer.ico"
-!define MUI_UNICON "${ASSETS}/sciplayer.ico"
+!define MUI_ICON "${ASSETS}\sciplayer.ico"
+!define MUI_UNICON "${ASSETS}\sciplayer.ico"
 !define MUI_HEADERIMAGE
 !define MUI_HEADERIMAGE_RIGHT
-!define MUI_HEADERIMAGE_BITMAP "${ASSETS}/header.bmp"
-!define MUI_WELCOMEFINISHPAGE_BITMAP "${ASSETS}/welcome.bmp"
-!define MUI_UNWELCOMEFINISHPAGE_BITMAP "${ASSETS}/welcome.bmp"
+!define MUI_HEADERIMAGE_BITMAP "${ASSETS}\header.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "${ASSETS}\welcome.bmp"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "${ASSETS}\welcome.bmp"
 !define MUI_ABORTWARNING
 ; the language asked when the installer starts (and remembered for the uninstaller)
 !define MUI_LANGDLL_REGISTRY_ROOT "HKCU"
@@ -194,7 +194,7 @@ Section "$(T_SEC_MAIN)" sec_main
   RMDir /r "$INSTDIR\runtime"
   RMDir /r "$INSTDIR\app"
   SetOutPath "$INSTDIR"
-  File /r "${STAGE}/*.*"
+  File /r "${STAGE}\*.*"
   WriteUninstaller "$INSTDIR\Uninstall SciPlayer.exe"
 
   ; the program and its document type

@@ -44,6 +44,7 @@ SciPlayer is made for that kind of looking.
 | Exact frame-by-frame stepping, forward **and back** | some | ✓ |
 | Frame number and time always shown | some | ✓ |
 | Relative change (dF/F) against frames you choose | ✗ | ✓ |
+| Dynamic view (temporal mean subtraction + adjustable moving average) | ✗ | ✓ |
 | Regions of interest with their traces over time | ✗ | ✓ |
 | Export traces (CSV) and views (PNG) | ✗ | ✓ |
 | Zoom at the mouse, original and relative change together | ✗ | ✓ |
@@ -82,8 +83,10 @@ full-resolution frame takes its place as soon as you stop. Playing and stepping 
 preparation along.
 
 **See the change.** The *relative change* view shows, beside the original, (frame − F0) / F0 in %,
-with F0 the mean of baseline frames you choose. Pick the colour range and map. Small, slow or
-brief changes stand out at once.
+with F0 the mean of baseline frames you choose. The *dynamic* view subtracts each pixel's temporal
+mean across the recording (no detrending) and lets you adjust the temporal moving-average window
+(default 1 = no smoothing) to highlight subtle dynamic activity. Pick the colour range and map.
+Small, slow or brief changes stand out at once.
 
 **Measure it.** Draw rectangles or freehand regions. Each gets a trace over time, under the
 video, next to the whole frame's. Click a trace to jump to that moment. Export everything as CSV,
@@ -120,8 +123,8 @@ split between video and traces, and file associations so a double-click opens yo
 
 | | |
 |---|---|
-| [**SciPlayer for Windows**](windows/) (1.4.1) | The installable app described here. Python source (PySide6, pyqtgraph, PyAV/FFmpeg), built into a self-contained installer. The [Windows README](windows/README.md) explains how it works and how to build it. |
-| [**SciPlayer for MATLAB**](sciplayer.m) (0.2.0) | One file, base MATLAB only, scriptable from your own code. See [README_MATLAB.md](README_MATLAB.md). |
+| [**SciPlayer for Windows**](windows/) (2.0.0) | The installable app described here. Python source (PySide6, pyqtgraph, PyAV/FFmpeg), built into a self-contained installer. The [Windows README](windows/README.md) explains how it works and how to build it. |
+| [**SciPlayer for MATLAB**](sciplayer.m) (2.0.0) | One file, base MATLAB only, scriptable from your own code. See [README_MATLAB.md](README_MATLAB.md). |
 
 ## FAQ
 

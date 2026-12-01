@@ -29,7 +29,7 @@ import time
 import traceback
 
 APP_NAME = 'SciPlayer'
-APP_VERSION = '1.4.1'
+APP_VERSION = '2.0.0'
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -250,7 +250,7 @@ class Scanner(QtCore.QObject):
     def busy(self):
         return self.thread is not None and self.thread.is_alive()
 
-    def start(self, src, masks, want_mean, want_samples, proxy=None, store=None):
+    def start(self, src, masks, want_mean, want_samples, proxy=None, store=None, want_tmean=False):
         self.cancel()
         self.job += 1
         job = self.job
@@ -262,7 +262,7 @@ class Scanner(QtCore.QObject):
         def run():
             try:
                 res = ss.scan(src, masks, want_mean, want_samples, progress=lambda f: self.progress.emit(job, f), stop=stop,
-                              proxy=proxy, store=store, pause=pause, side=side)
+                              proxy=proxy, store=store, pause=pause, side=side, want_tmean=want_tmean)
             except Exception as e:
                 res = e
             self.done.emit(job, res)
@@ -501,7 +501,7 @@ class Ahead:
                 continue
             t0 = time.perf_counter()
             try:
-                g = plan[2](f)
+                g = plan[2](k, f)
             except Exception:
                 g = None
             self.draw_s = 0.7 * self.draw_s + 0.3 * (time.perf_counter() - t0)
@@ -529,6 +529,12 @@ class Player(QtWidgets.QMainWindow):
         self.proxy = None
         self.store = None                            # the recording being read into memory in the background
         self.F0p = self.F0okp = None
+        self.tmean = None                            # per-pixel temporal mean (float32, H x W) for Dynamic view
+        self._tmeans = {}                            # temporal mean at the resolution frames are drawn at
+        self.tmean_p = None                          # temporal mean at the size of the scrubbing copy
+        self.movmean = 1                             # temporal moving average window (frames) for Dynamic view
+        self._dyn_run = None                         # sliding-window running sum cache for movmean > 1
+        self._dyn_lock = threading.Lock()
         self.preview = False                         # the frame shown is the scrubbing copy
         self._pre = None                             # (k, frame, drawable, key) from the playback pipeline
         self._drops = collections.deque()            # (time, frames dropped) while playing
@@ -554,8 +560,11 @@ class Player(QtWidgets.QMainWindow):
         self.base = []
         self.base_str = '1-10'
         self.range_str = 'auto'
+        self.dyn_range_str = 'auto'
         self.cmap = 'blue-white-red'
+        self._view_cmap = {'relative': 'blue-white-red', 'dynamic': 'gray'}
         self.clim_dff = (-1.0, 1.0)
+        self.clim_dyn = (-1.0, 1.0)
         self._raw_base = None                            # display range of the original before brightness / contrast
         self.F0 = None
         self.fps = float('nan')
@@ -660,17 +669,31 @@ class Player(QtWidgets.QMainWindow):
             r1.addWidget(b)
         v.addLayout(r1)
 
-        # ---- tool bar: view, baseline, ROIs --------------------------------------------------
+        # ---- tool bar: view, baseline / movmean, ROIs ----------------------------------------
         r2 = QtWidgets.QHBoxLayout()
         r2.setSpacing(8)
-        self.c_view = Segmented(['Original', 'Relative change  dF/F'])
-        self._tr_funcs.append(lambda: self.c_view.set_labels([tr('Original'), tr('Relative change  dF/F')]))
-        self._t(self.c_view, 'setToolTip', 'Relative change: (frame - F0) / F0 beside the original frame')
-        self.c_view.currentIndexChanged.connect(lambda i: self.set_view('relative' if i == 1 else 'original'))
+        self.c_view = Segmented(['Original', 'Relative change  dF/F', 'Dynamic'])
+        self._tr_funcs.append(lambda: self.c_view.set_labels([tr('Original'), tr('Relative change  dF/F'), tr('Dynamic')]))
+        self._t(self.c_view, 'setToolTip', 'Relative change: (frame - F0) / F0; Dynamic: temporal mean subtraction (frame - mean) beside the original frame')
+        self.c_view.currentIndexChanged.connect(lambda i: self.set_view(('original', 'relative', 'dynamic')[i]))
+        self.l_base = muted('Baseline')
         self.e_base = QtWidgets.QLineEdit('1-10')
         self.e_base.setFixedWidth(110)
         self._t(self.e_base, 'setToolTip', 'frames of the player (1..N) whose mean is F0, e.g. 1-10  or  1-10, 200-210')
         self.e_base.editingFinished.connect(lambda: self.set_baseline(self.e_base.text()))
+        self.l_movmean = muted('Moving avg')
+        self.e_movmean = QtWidgets.QSpinBox()
+        self.e_movmean.setRange(1, 999999)
+        self.e_movmean.setValue(1)
+        self.e_movmean.setFixedWidth(74)
+        self.e_movmean.setAlignment(Qt.AlignRight)
+        self.e_movmean.setKeyboardTracking(False)
+        self.e_movmean.setFocusPolicy(Qt.ClickFocus)
+        self._t(self.e_movmean, 'setToolTip', 'temporal moving average window in frames (1 = no smoothing)')
+        self.e_movmean.valueChanged.connect(lambda val: self.set_movmean(val))
+        self.e_movmean.lineEdit().returnPressed.connect(self._focus_frame)
+        self.l_movmean.hide()
+        self.e_movmean.hide()
         self.b_rect = tool('rect', lambda: self.draw_start('rect'),
                            'ROI: press the left button on the frame, drag to the opposite corner, release (Esc: cancel)', 'Rectangle')
         self.b_free = tool('free', lambda: self.draw_start('freehand'),
@@ -678,8 +701,10 @@ class Player(QtWidgets.QMainWindow):
         self.b_del = tool('remove', lambda: self.remove_roi(None), 'remove ROIs', 'Remove')
         r2.addWidget(self.c_view)
         r2.addSpacing(10)
-        r2.addWidget(muted('Baseline'))
+        r2.addWidget(self.l_base)
         r2.addWidget(self.e_base)
+        r2.addWidget(self.l_movmean)
+        r2.addWidget(self.e_movmean)
         r2.addStretch(1)
         # brightness and contrast of the original frame: how it is drawn only (the display range),
         # never its values, so dF/F, traces and exports stay as they are
@@ -768,6 +793,10 @@ class Player(QtWidgets.QMainWindow):
         self.vb1.addItem(self.hint)
         self.vb1.setRange(xRange=(0, 1), yRange=(0, 1), padding=0)
         self.hint.setPos(0.5, 0.5)
+        self.dyn_wait = pg.TextItem('', anchor=(0.5, 0.5))
+        self.dyn_wait.setFont(f)
+        self.dyn_wait.hide()
+        self.vb2.addItem(self.dyn_wait)
         self.cbar = pg.ColorBarItem(values=(-1, 1), colorMap=cmap_lut(self.cmap), interactive=False, width=12)
         self.cbar.axis.setLabel('dF/F (%)')
         self.cbar.setImageItem(self.img2)
@@ -816,14 +845,15 @@ class Player(QtWidgets.QMainWindow):
         self.cb_sound.setChecked(True)
         self.cb_sound.toggled.connect(self._sound_toggled)
         self.l_range = muted('dF/F range %')
+        self._tr_funcs.append(self._update_range_label)
         self.e_range = QtWidgets.QLineEdit('auto')
         self.e_range.setFixedWidth(64)
-        self._t(self.e_range, 'setToolTip', 'colour range of the relative change: auto, one number (symmetric), or two numbers (low high)')
+        self._t(self.e_range, 'setToolTip', 'colour range of the right panel: auto, one number (symmetric), or two numbers (low high)')
         self.e_range.editingFinished.connect(lambda: self.set_range(self.e_range.text()))
         self.l_cmap = muted('Colour map')
         self.c_cmap = QtWidgets.QComboBox()
         self.c_cmap.addItems(CMAP_NAMES)
-        self._t(self.c_cmap, 'setToolTip', 'colour map of the relative change')
+        self._t(self.c_cmap, 'setToolTip', 'colour map of the right panel')
         self.c_cmap.setFocusPolicy(Qt.NoFocus)
         self.c_cmap.currentTextChanged.connect(self.set_cmap)
         r3.addWidget(self.b_prev)
@@ -950,10 +980,12 @@ class Player(QtWidgets.QMainWindow):
         self.tv.setBackground(t['plot'])
         if self.hint is not None:
             self.hint.setColor(t['hint'])
+        if hasattr(self, 'dyn_wait'):
+            self.dyn_wait.setColor(t['hint'])
         ax = self.cbar.axis
         ax.setPen(pg.mkPen(t['axis']))
         ax.setTextPen(pg.mkPen(t['muted']))
-        ax.setLabel('dF/F (%)', color=t['muted'])
+        ax.setLabel(self._cbar_label(), color=t['muted'])
         if self.drawing is not None:
             self.title.setStyleSheet('color: %s' % t['warn'])
         if self.loaded:
@@ -989,8 +1021,15 @@ class Player(QtWidgets.QMainWindow):
     def _focus_frame(self):
         self.gv.setFocus(Qt.OtherFocusReason)
 
+    def _cbar_label(self):
+        return 'dF/F (%)' if self.view != 'dynamic' else '\u0394F (a.u.)'
+
+    def _update_range_label(self):
+        self.l_range.setText(tr('Dynamic range' if self.view == 'dynamic' else 'dF/F range %'))
+
     def _enable(self, on):
-        for w in (self.b_export, self.b_save, self.c_view, self.e_base, self.b_rect, self.b_free, self.b_del,
+        for w in (self.b_export, self.b_save, self.c_view, self.l_base, self.e_base, self.l_movmean, self.e_movmean,
+                  self.b_rect, self.b_free, self.b_del,
                   self.b_prev, self.b_next, self.slider, self.e_frame, self.b_play, self.cb_loop, self.e_fps,
                   self.l_range, self.e_range, self.l_cmap, self.c_cmap, self.cb_sound,
                   self.l_bright, self.s_bright, self.l_contrast, self.s_contrast):
@@ -998,9 +1037,11 @@ class Player(QtWidgets.QMainWindow):
         self.b_look_reset.setEnabled(on and self._look_changed_from_normal())
         if on:
             self._sound_state()
-            rel = self.view == 'relative'
+            two = self.view in ('relative', 'dynamic')
             for w in (self.l_range, self.e_range, self.l_cmap, self.c_cmap):
-                w.setEnabled(rel)
+                w.setEnabled(two)
+            self.l_movmean.setEnabled(self.view == 'dynamic')
+            self.e_movmean.setEnabled(self.view == 'dynamic')
 
     # ------------------------------------------------------------------ messages
     def msg(self, text, title=APP_NAME):
@@ -1106,6 +1147,14 @@ class Player(QtWidgets.QMainWindow):
         self.cur = 0
         self.base_str = '1-%d' % min(10, self.N)
         self.base, self.F0 = [], None
+        self.tmean, self._tmeans, self.tmean_p = None, {}, None
+        self.clim_dyn, self.dyn_range_str = (-1.0, 1.0), 'auto'
+        self._dyn_run = None
+        self.movmean = 1
+        self.e_movmean.blockSignals(True)
+        self.e_movmean.setRange(1, max(1, self.N))
+        self.e_movmean.setValue(1)
+        self.e_movmean.blockSignals(False)
         if src.in_memory:
             self.samples = self._memory_samples()
         self.clim_raw = self._raw_clim()
@@ -1130,6 +1179,8 @@ class Player(QtWidgets.QMainWindow):
         self._update_x()
         self._layout()
         self.set_baseline(self.base_str)
+        if self.view == 'dynamic' and self.src.in_memory:
+            self._compute_tmean()
         self._audio_open()
         self._traces()
         self.show_frame()
@@ -1209,16 +1260,18 @@ class Player(QtWidgets.QMainWindow):
         if not self.loaded or self.src.in_memory or self.scanner.busy:
             return
         want_mean = self.mean_trace is None
+        want_tmean = self.tmean is None
         todo = [r for r in self.rois if r['trace'] is None]
         want_samples = self.samples is None
         want_proxy = self.proxy is not None and not self.proxy.complete
         want_store = self.store is not None and not self.store.complete
-        if not (want_mean or todo or want_samples or want_proxy or want_store):
+        if not (want_mean or want_tmean or todo or want_samples or want_proxy or want_store):
             return
         self._scan_rois = [r['name'] for r in todo]
         self.scan_progress = 0.0
         self.scanner.start(self.src, [r['mask'] for r in todo], want_mean, want_samples,
-                           self.proxy if want_proxy else None, self.store if want_store else None)
+                           self.proxy if want_proxy else None, self.store if want_store else None,
+                           want_tmean=want_tmean)
         self._scan_t0 = time.perf_counter()
         self._scan_for_smooth = want_proxy or want_store
         self._show_scan_state()
@@ -1284,10 +1337,12 @@ class Player(QtWidgets.QMainWindow):
             self.samples = dict(stride=res['stride'], frames=res['samples'])
             self.clim_raw = self._raw_clim()
             if self.range_str == 'auto':
-                self.set_range('auto')
+                self._set_range_for('relative', 'auto')
         ready = self.proxy is not None and self.proxy.complete
         if self.store is not None:
             ready = self._to_memory(res['n'])
+        if res.get('tmean') is not None:
+            self._set_tmean(res['tmean'])
         self._traces()
         if not self.preview:
             self.show_frame()
@@ -1338,6 +1393,11 @@ class Player(QtWidgets.QMainWindow):
         self.slider.blockSignals(True)
         self.slider.setRange(1, max(1, self.N))
         self.slider.blockSignals(False)
+        self.e_movmean.blockSignals(True)
+        self.e_movmean.setRange(1, max(1, self.N))
+        self.movmean = min(self.movmean, max(1, self.N))
+        self.e_movmean.setValue(self.movmean)
+        self.e_movmean.blockSignals(False)
         self.l_count.setText('/ %d' % self.N)
         self.base = [b for b in self.base if b <= self.N] or [1]
         if getattr(self.src, 'times', None) is not None:
@@ -1356,6 +1416,10 @@ class Player(QtWidgets.QMainWindow):
         for row in self.trace_rows:
             if row.get('wait') is not None:
                 row['wait'].setText(tr('computing the trace (one pass through the recording) ... %d %%') % round(100 * self.scan_progress))
+        if hasattr(self, 'dyn_wait') and self.view == 'dynamic' and self.tmean is None:
+            self.dyn_wait.setText(tr('computing temporal mean (one pass through the recording) ... %d %%') % round(100 * self.scan_progress))
+            self.dyn_wait.setPos(0.5 * self.W + 0.5, 0.5 * self.H + 0.5)
+            self.dyn_wait.show()
 
     def wait_traces(self, timeout=600):
         """block (events running) until the background traces are done; False if they did not finish"""
@@ -1387,20 +1451,28 @@ class Player(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------------ display
     def _layout(self):
-        """one panel (original) or two (original | relative change)"""
-        rel = self.view == 'relative'
+        """one panel (original) or two (original | relative change or dynamic)"""
+        two = self.view in ('relative', 'dynamic')
+        dyn = self.view == 'dynamic'
         lay = self.gv.ci
         for it in (self.vb2, self.cbar):
             if it in lay.items:
                 lay.removeItem(it)
-        if rel:
+        if two:
             lay.addItem(self.vb2, row=0, col=1)
             lay.addItem(self.cbar, row=0, col=2)
-        self.vb2.setVisible(rel)
-        self.cbar.setVisible(rel)
+        self.vb2.setVisible(two)
+        self.cbar.setVisible(two)
         for r in self.rois:
             for it in r['items2']:
-                it.setVisible(rel)
+                it.setVisible(two)
+        if hasattr(self, 'th'):
+            self.cbar.axis.setLabel(self._cbar_label(), color=self.th['muted'])
+        self._update_range_label()
+        self.l_base.setVisible(not dyn)
+        self.e_base.setVisible(not dyn)
+        self.l_movmean.setVisible(dyn)
+        self.e_movmean.setVisible(dyn)
         if self.loaded:
             if self.zoomed and self._zoom_rect is not None:
                 self.vb1.setRange(self._zoom_rect, padding=0)
@@ -1408,9 +1480,16 @@ class Player(QtWidgets.QMainWindow):
             else:
                 self.vb1.setRange(xRange=(0.5, self.W + 0.5), yRange=(0.5, self.H + 0.5), padding=0)
             for w in (self.l_range, self.e_range, self.l_cmap, self.c_cmap):
-                w.setEnabled(rel)
+                w.setEnabled(two)
+            self.l_movmean.setEnabled(dyn)
+            self.e_movmean.setEnabled(dyn)
+            if dyn and self.tmean is None:
+                self.img2.clear()
+                self._show_scan_state()
+            else:
+                self.dyn_wait.hide()
         for w in (self.l_range, self.e_range, self.l_cmap, self.c_cmap):
-            w.setVisible(rel)
+            w.setVisible(two)
 
     def show_frame(self, f=None):
         """draw frame self.cur everywhere: the frame(s), the title, the slider, the cursors"""
@@ -1425,15 +1504,16 @@ class Player(QtWidgets.QMainWindow):
                 self.msg(tr('Frame %d cannot be shown:\n%s') % (k + 1, e))
                 return
         small = f.shape[0] != self.H or f.shape[1] != self.W    # the scrubbing copy: shown at full size
+        two = self.view in ('relative', 'dynamic')
         # drawn at the resolution it is shown at (S x S pixel blocks averaged: the panel shows no more);
         # zooming in or a larger window draws it again, finer (down to every pixel)
         st = 1 if small else self._display_step()
-        if st < 3 and self.view != 'relative':
+        if st < 3 and not two:
             st = 1                                           # (the original alone: cheap enough at full size)
         area = (0, 0, self.W, self.H) if small else self._draw_area(st)
         self._shown = None if small else (f, st, area)
         x0, y0, x1, y1 = area
-        exact = self.view == 'relative'                         # (dF/F: exact block means)
+        exact = two                                          # (dF/F and dynamic: exact block means)
         pre = self._pre
         self._pre = None
         if pre is not None and pre[1] is f and pre[3] == self._draw_key():
@@ -1441,7 +1521,7 @@ class Player(QtWidgets.QMainWindow):
         elif small:
             g, d = f, None
         else:
-            g, d = self._drawable(f, st, area, exact)
+            g, d = self._drawable(f, st, area, exact, k=k)
         if small:
             rect = QtCore.QRectF(0.5, 0.5, self.W, self.H)
         else:
@@ -1455,6 +1535,17 @@ class Player(QtWidgets.QMainWindow):
             if d is not None:
                 self.img2.setImage(d, autoLevels=False, levels=self.clim_dff)
                 self.img2.setRect(rect)
+        elif self.view == 'dynamic':
+            if self.tmean is not None:
+                self.dyn_wait.hide()
+                if small:
+                    d = self._dyn_at(g, k, 1, (0, 0, self.W, self.H), small=True)
+                if d is not None:
+                    self.img2.setImage(d, autoLevels=False, levels=self.clim_dyn)
+                    self.img2.setRect(rect)
+            else:
+                self.img2.clear()
+                self._show_scan_state()
         x = self.x[k]
         for row in self.trace_rows:
             row['cursor'].setValue(x)
@@ -1507,17 +1598,19 @@ class Player(QtWidgets.QMainWindow):
         vw, vh = min(self.W, x1 - x0), min(self.H, y1 - y0)
         return max(1, int(min(vw / pw, vh / ph) + 0.25))   # (1.75 image pixels a screen pixel: blocks of 2)
 
-    def _drawable(self, f, st, area, exact):
-        """(g, d): the frame as drawn, the part in AREA as S x S block means, and (EXACT: the relative view)
-        its relative change in %, from exact block means of the frame and of F0"""
+    def _drawable(self, f, st, area, exact, k=None):
+        """(g, d): the frame as drawn, the part in AREA as S x S block means, and (in relative / dynamic
+        view) the right-panel image from exact block means"""
         x0, y0, x1, y1 = area
         g = f if area == (0, 0, self.W, self.H) else f[y0:y1, x0:x1]
         g = sio.shrink(g, st, exact=exact)
         d = None
-        if exact and self.F0 is not None:
+        if exact and self.view == 'relative' and self.F0 is not None:
             F0, ok = self._F0_at(st)
             by, bx = y0 // st, x0 // st
             d = self._dff(g, F0[by:by + g.shape[0], bx:bx + g.shape[1]], ok[by:by + g.shape[0], bx:bx + g.shape[1]])
+        elif exact and self.view == 'dynamic' and self.tmean is not None:
+            d = self._dyn_at(g, k, st, area, small=False)
         if f.dtype == np.uint8 and g.dtype != np.uint8:      # the original panel: 8 bits again (drawn faster)
             g = np.rint(g).astype(np.uint8)
         return g, d
@@ -1533,11 +1626,106 @@ class Player(QtWidgets.QMainWindow):
         d[~ok] = np.nan
         return d
 
+    def _dyn_at(self, g, k, st, area, small=False):
+        """dynamic residual for frame K: movmean_W(I - M) = movmean_W(I) - M (matches step2_filter_dynamic_video
+        with temporal mean subtraction, no detrending, and Endpoints='shrink')"""
+        x0, y0, x1, y1 = area
+        if small:
+            M_sub = self.tmean_p
+            if M_sub is None or M_sub.shape != g.shape[:2]:
+                return None
+        else:
+            M = self._tmean_at(st)
+            if M is None:
+                return None
+            by, bx = y0 // st, x0 // st
+            M_sub = M[by:by + g.shape[0], bx:bx + g.shape[1]]
+            if M_sub.shape != g.shape[:2]:
+                return None
+        w = self.movmean
+        if w <= 1 or k is None or self.N <= 1:
+            return np.subtract(sio.lum(g), M_sub, dtype=np.float32)
+        lo, hi = sio.movmean_window(k, w, self.N)
+        win_len = hi - lo
+        if win_len <= 1:
+            return np.subtract(sio.lum(g), M_sub, dtype=np.float32)
+
+        def get_lum(tau):
+            if tau == k:
+                return sio.lum(g).astype(np.float64, copy=False)
+            if small:
+                fr = self.proxy.get(tau) if (self.proxy is not None and tau in self.proxy) else None
+                if fr is None or fr.shape[:2] != M_sub.shape:
+                    return None
+                return sio.lum(fr).astype(np.float64, copy=False)
+            fr = self.store.get(tau) if self.store is not None else None
+            if fr is None:
+                fr = self.src.frame(tau)
+            sub = fr if area == (0, 0, self.W, self.H) else fr[y0:y1, x0:x1]
+            sub = sio.shrink(sub, st, exact=True)
+            return sio.lum(sub).astype(np.float64, copy=False)
+
+        ckey = (id(self.src), st, area, bool(small), w, M_sub.shape)
+        with self._dyn_lock:
+            run = self._dyn_run
+            # O(1) incremental sliding sum while stepping / playing / scrubbing
+            if run is not None and run[0] == ckey and run[4] < 500:
+                _, old_lo, old_hi, acc, updates = run
+                if lo < old_hi and old_lo < hi:
+                    to_sub = list(range(old_lo, lo)) + list(range(hi, old_hi))
+                    to_add = list(range(old_hi, hi)) + list(range(lo, old_lo))
+                    if len(to_sub) + len(to_add) < win_len:
+                        ok = True
+                        new_acc = acc.copy()
+                        for tau in to_sub:
+                            v = get_lum(tau)
+                            if v is None:
+                                ok = False
+                                break
+                            new_acc -= v
+                        if ok:
+                            for tau in to_add:
+                                v = get_lum(tau)
+                                if v is None:
+                                    ok = False
+                                    break
+                                new_acc += v
+                        if ok:
+                            self._dyn_run = (ckey, lo, hi, new_acc, updates + 1)
+                            return (new_acc / float(win_len) - M_sub).astype(np.float32)
+            # during fast dragging with a huge window on proxy, subsample up to 25 frames for responsiveness
+            # (the exact full-window frame replaces it 90 ms after the slider rests)
+            if small and win_len > 25:
+                ks = np.unique(np.round(np.linspace(lo, hi - 1, 25)).astype(int)).tolist()
+                acc = np.zeros(M_sub.shape, np.float64)
+                cnt = 0
+                for tau in ks:
+                    v = get_lum(tau)
+                    if v is not None:
+                        acc += v
+                        cnt += 1
+                if cnt == 0:
+                    return np.subtract(sio.lum(g), M_sub, dtype=np.float32)
+                return (acc / float(cnt) - M_sub).astype(np.float32)
+            acc = np.zeros(M_sub.shape, np.float64)
+            cnt = 0
+            for tau in range(lo, hi):
+                v = get_lum(tau)
+                if v is not None:
+                    acc += v
+                    cnt += 1
+            if cnt == 0:
+                return np.subtract(sio.lum(g), M_sub, dtype=np.float32)
+            if cnt == win_len:
+                self._dyn_run = (ckey, lo, hi, acc, 0)
+            return (acc / float(cnt) - M_sub).astype(np.float32)
+
     def _draw_key(self):
-        """what a frame is made ready for: this recording, step, area, exact (dF/F)"""
+        """what a frame is made ready for: this recording, step, area, view and parameters"""
         if self._shown is None:
             return None
-        return (id(self.src), self._shown[1], self._shown[2], self.view == 'relative', id(self.F0))
+        extra = id(self.F0) if self.view == 'relative' else (id(self.tmean), self.movmean) if self.view == 'dynamic' else None
+        return (id(self.src), self._shown[1], self._shown[2], self.view, extra)
 
     def _ahead_start(self, k_from):
         """(playing) the pipeline reads and prepares the frames from K_FROM on, at the clock's pace"""
@@ -1546,7 +1734,8 @@ class Player(QtWidgets.QMainWindow):
             self.ahead.stop()
             return
         src, store = self.src, self.store
-        _, st, area, exact, _ = key
+        _, st, area, view, _ = key
+        exact = view in ('relative', 'dynamic')
 
         scanner = self.scanner
 
@@ -1556,7 +1745,7 @@ class Player(QtWidgets.QMainWindow):
                 f = src.frame(k)
                 scanner.offer(k, f)                      # (prepared for smooth scrubbing too)
             return f
-        self.ahead.start(key, get, lambda f: self._drawable(f, st, area, exact), self._due_in, k_from, self.N)
+        self.ahead.start(key, get, lambda k, f: self._drawable(f, st, area, exact, k=k), self._due_in, k_from, self.N)
 
     def view_busy(self):
         return self._shown is None or self.drawing is not None
@@ -1589,6 +1778,15 @@ class Player(QtWidgets.QMainWindow):
             c = self._F0s[st] = (np.where(ok, g, np.nan).astype(np.float32), ok)
         return c
 
+    def _tmean_at(self, st):
+        """temporal mean at the resolution of frames drawn with step ST"""
+        if self.tmean is None or st <= 1:
+            return self.tmean
+        c = self._tmeans.get(st)
+        if c is None:
+            c = self._tmeans[st] = sio.shrink(self.tmean, st, exact=True)
+        return c
+
     def _redraw_if_needed(self):
         """after zooming or resizing: the frame again, at the resolution it is now shown at"""
         if not self.loaded or self._shown is None:
@@ -1598,7 +1796,7 @@ class Player(QtWidgets.QMainWindow):
             self._zoom_rect = self.vb1.viewRect()
         f, st, (x0, y0, x1, y1) = self._shown
         want = self._display_step()
-        if want < 3 and self.view != 'relative':
+        if want < 3 and self.view == 'original':
             want = 1
         r = self.vb1.viewRect()
         inside = (x0 <= max(0, r.left() - 0.5) and y0 <= max(0, r.top() - 0.5)
@@ -1663,6 +1861,8 @@ class Player(QtWidgets.QMainWindow):
             t += '     t = %.3f s' % self.x[k]
         if self.view == 'relative' and (k + 1) in self.base:
             t += '     ' + tr('[baseline]')
+        elif self.view == 'dynamic' and self.movmean > 1:
+            t += '     ' + (tr('[movmean %d]') % self.movmean)
         if self.slider.isSliderDown() and k + 1 != self.slider.value():
             t += '     ' + tr('(key frame while dragging)')
         if self.preview:
@@ -1946,20 +2146,93 @@ class Player(QtWidgets.QMainWindow):
         else:
             self._audio_stop()
 
-    # ------------------------------------------------------------------ view, baseline, colour, frame rate
+    # ------------------------------------------------------------------ view, baseline, dynamic, colour, frame rate
     def set_view(self, v):
+        if v not in ('original', 'relative', 'dynamic'):
+            v = 'original'
         self.draw_end()
         self.view = v
+        idx = {'original': 0, 'relative': 1, 'dynamic': 2}[v]
         self.c_view.blockSignals(True)
-        self.c_view.setCurrentIndex(1 if v == 'relative' else 0)
+        self.c_view.setCurrentIndex(idx)
         self.c_view.blockSignals(False)
+        if v in ('relative', 'dynamic'):
+            cm = self._view_cmap.get(v, 'gray' if v == 'dynamic' else 'blue-white-red')
+            self.cmap = cm
+            self.c_cmap.blockSignals(True)
+            self.c_cmap.setCurrentText(cm)
+            self.c_cmap.blockSignals(False)
+            self.cbar.setColorMap(cmap_lut(cm))
+            rstr = self.dyn_range_str if v == 'dynamic' else self.range_str
+            self.e_range.setText(rstr)
+            self.cbar.setLevels(self.clim_dyn if v == 'dynamic' else self.clim_dff)
         if not self.loaded:
+            self._layout()
             return
         if v == 'relative' and self.F0 is None:
             self.set_baseline(self.base_str)
+        elif v == 'dynamic' and self.tmean is None:
+            if self.src.in_memory:
+                self._compute_tmean()
+            else:
+                self._start_scan()
         self._layout()
         self._traces()
         self.show_frame()
+
+    def set_movmean(self, w):
+        """temporal moving average window in frames (>= 1; 1 = no smoothing) for the dynamic view"""
+        try:
+            w = int(round(float(w)))
+        except (TypeError, ValueError):
+            w = self.movmean
+        w = max(1, w)
+        if self.loaded:
+            w = min(w, max(1, self.N))
+        self.movmean = w
+        self.e_movmean.blockSignals(True)
+        self.e_movmean.setValue(w)
+        self.e_movmean.blockSignals(False)
+        with self._dyn_lock:
+            self._dyn_run = None
+        if self.loaded and self.view == 'dynamic':
+            self._traces()
+            self.show_frame()
+
+    def _compute_tmean(self):
+        """compute per-pixel temporal mean across all frames of an in-memory recording"""
+        if not self.loaded or not self.src.in_memory:
+            return
+        prog = QtWidgets.QProgressDialog(tr('Computing temporal mean ...'), None, 0, 1000, self)
+        prog.setWindowTitle(APP_NAME)
+        prog.setWindowModality(Qt.WindowModal)
+        prog.setMinimumDuration(300)
+
+        def cb(fr):
+            prog.setValue(int(fr * 1000))
+            QtWidgets.QApplication.processEvents()
+        try:
+            tmean = sio.temporal_mean(self.src.data, self.is_rgb, progress=cb)
+        finally:
+            prog.close()
+        self._set_tmean(tmean)
+
+    def _set_tmean(self, tmean):
+        """store the per-pixel temporal mean and update dynamic scale and proxy mean"""
+        self.tmean = np.asarray(tmean, np.float32)
+        self._tmeans = {}
+        with self._dyn_lock:
+            self._dyn_run = None
+        self.tmean_p = None
+        if self.proxy is not None:
+            from PIL import Image
+            self.tmean_p = np.asarray(Image.fromarray(self.tmean, 'F').resize((self.proxy.pw, self.proxy.ph), Image.BOX),
+                                      dtype=np.float32)
+        self._set_range_for('dynamic', self.dyn_range_str)
+        if self.view == 'dynamic':
+            self.dyn_wait.hide()
+            self._traces()
+            self.show_frame()
 
     def set_baseline(self, s):
         if not self.loaded:
@@ -1996,56 +2269,101 @@ class Player(QtWidgets.QMainWindow):
             F0p = np.asarray(Image.fromarray(g, 'F').resize((self.proxy.pw, self.proxy.ph), Image.BOX))
             self.F0okp = np.abs(F0p) > max(np.finfo(np.float32).eps, 1e-6 * mx)
             self.F0p = np.where(self.F0okp, F0p, np.nan).astype(np.float32)
-        self.set_range(self.range_str)
+        self._set_range_for('relative', self.range_str)
         if self.view == 'relative':
             self._traces()
             self.show_frame()
 
     def set_range(self, s):
-        """colour range of the relative change: auto (symmetric 99th percentile of |dF/F| over up to 30 frames),
-        a (symmetric), or 'lo hi'"""
-        if not self.loaded or self.F0 is None:
+        """colour range of the right panel: auto, one number (symmetric), or 'lo hi'"""
+        mode = 'dynamic' if self.view == 'dynamic' else 'relative'
+        self._set_range_for(mode, s)
+
+    def _set_range_for(self, mode, s):
+        if not self.loaded:
             return
-        s = s.strip()
+        if mode == 'relative' and self.F0 is None:
+            return
+        if mode == 'dynamic' and self.tmean is None:
+            return
+        s = str(s).strip()
         try:
             v = [float(t) for t in s.replace(',', ' ').split()]
         except ValueError:
             v = []
         if s.lower() == 'auto' or not v:
-            # the ~30 sample frames (a recording on disk: the current frame until it has been scanned)
-            if self.samples:
-                st = self.samples['stride']
-                F0s = self.F0[::st, ::st]
-                frames = list(self.samples['frames'].values())
+            if mode == 'dynamic':
+                # 99.5th percentile of |frame - temporal_mean| at movmean=1 (matches step2_filter_dynamic_video)
+                if self.src.in_memory:
+                    total = self.N * self.H * self.W
+                    # stride evenly across frames/pixels up to ~2e6 samples
+                    n_fr = min(self.N, 60) if total > 2000000 else self.N
+                    ks = np.unique(np.round(np.linspace(0, self.N - 1, n_fr)).astype(int))
+                    p_stride = max(1, int(np.sqrt(max(1, len(ks) * self.H * self.W) / 2000000.0)))
+                    Ms = self.tmean[::p_stride, ::p_stride]
+                    diffs = [np.abs(sio.lum(self.src.data[k][::p_stride, ::p_stride]) - Ms).ravel() for k in ks]
+                    a = np.concatenate(diffs) if diffs else np.zeros(0, np.float32)
+                    lim = sio.robust_abs_percentile(a, 99.5)
+                    if not (np.isfinite(lim) and lim > 0):
+                        lim = float(np.nanmax(a)) if a.size else 1.0
+                elif self.samples:
+                    st = self.samples['stride']
+                    Ms = self.tmean[::st, ::st]
+                    diffs = [np.abs(g - Ms).ravel() for g in self.samples['frames'].values()]
+                    a = np.concatenate(diffs) if diffs else np.zeros(0, np.float32)
+                    lim = sio.robust_abs_percentile(a, 99.5)
+                    if not (np.isfinite(lim) and lim > 0):
+                        lim = float(np.nanmax(a)) if a.size else 1.0
+                else:
+                    r0 = np.abs(sio.lum(self.frame(self.cur)) - self.tmean)
+                    lim = sio.robust_abs_percentile(r0, 99.5)
+                    if not (np.isfinite(lim) and lim > 0):
+                        lim = float(np.nanmax(r0)) if r0.size else 1.0
+                if not (np.isfinite(lim) and lim > 0):
+                    lim = 1.0
+                cl, s = (-lim, lim), 'auto'
             else:
-                F0s, frames = self.F0, [sio.lum(self.frame(self.cur))]
-            a = []
-            for g in frames:
-                d = np.abs((g - F0s) / F0s * 100).ravel()
-                d = d[np.isfinite(d)]
-                a.append(d[::max(1, d.size // 100000)])
-            a = np.sort(np.concatenate(a)) if a else np.zeros(0)
-            lim = max(a[max(0, int(round(0.99 * a.size)) - 1)], 1e-3) if a.size else 1.0
-            cl, s = (-lim, lim), 'auto'
+                # the ~30 sample frames (a recording on disk: the current frame until it has been scanned)
+                if self.samples:
+                    st = self.samples['stride']
+                    F0s = self.F0[::st, ::st]
+                    frames = list(self.samples['frames'].values())
+                else:
+                    F0s, frames = self.F0, [sio.lum(self.frame(self.cur))]
+                a = []
+                for g in frames:
+                    d = np.abs((g - F0s) / F0s * 100).ravel()
+                    d = d[np.isfinite(d)]
+                    a.append(d[::max(1, d.size // 100000)])
+                a = np.sort(np.concatenate(a)) if a else np.zeros(0)
+                lim = max(a[max(0, int(round(0.99 * a.size)) - 1)], 1e-3) if a.size else 1.0
+                cl, s = (-lim, lim), 'auto'
         elif len(v) == 1:
             cl = (-abs(v[0]), abs(v[0]))
         else:
             cl = tuple(sorted(v[:2]))
             if cl[1] == cl[0]:
                 cl = (cl[0], cl[0] + 1)
-        self.range_str, self.clim_dff = s, (float(cl[0]), float(cl[1]))
-        self.e_range.setText(s)
-        self.cbar.setLevels(self.clim_dff)
-        if self.view == 'relative':
-            self.show_frame()
+        cl = (float(cl[0]), float(cl[1]))
+        if mode == 'dynamic':
+            self.dyn_range_str, self.clim_dyn = s, cl
+        else:
+            self.range_str, self.clim_dff = s, cl
+        if (self.view == 'dynamic' and mode == 'dynamic') or (self.view != 'dynamic' and mode == 'relative'):
+            self.e_range.setText(s)
+            self.cbar.setLevels(cl)
+            if self.view in ('relative', 'dynamic'):
+                self.show_frame()
 
     def set_cmap(self, name):
         self.cmap = name
+        key = 'dynamic' if self.view == 'dynamic' else 'relative'
+        self._view_cmap[key] = name
         self.c_cmap.blockSignals(True)
         self.c_cmap.setCurrentText(name)
         self.c_cmap.blockSignals(False)
         self.cbar.setColorMap(cmap_lut(name))
-        self.cbar.setLevels(self.clim_dff)
+        self.cbar.setLevels(self.clim_dyn if self.view == 'dynamic' else self.clim_dff)
 
     def set_fps(self, s):
         if not self.loaded:
@@ -2080,6 +2398,7 @@ class Player(QtWidgets.QMainWindow):
         self.tv.ci.layout.setColumnStretchFactor(1, 1)
         xl = self._update_x()
         rel = self.view == 'relative' and len(self.base) > 0
+        dyn = self.view == 'dynamic'
         th = self.th
         rows = [(tr('whole frame'), self.mean_trace, QtGui.QColor(th['trace0']).getRgb()[:3])] + [(r['name'], r['trace'], r['colour']) for r in self.rois]
         xr = (self.x[0], self.x[-1]) if self.x[-1] > self.x[0] else (self.x[0] - 0.5, self.x[0] + 0.5)
@@ -2094,6 +2413,12 @@ class Player(QtWidgets.QMainWindow):
                 unit = 'dF/F, %'
             elif rel:
                 unit = 'dF/F, %'
+            elif dyn and not waiting:
+                m0 = float(np.nanmean(y))
+                y = sio.movmean_1d(y - m0, self.movmean)
+                unit = '\u0394F, a.u.'
+            elif dyn:
+                unit = '\u0394F, a.u.'
             lo, hi = (np.nanmin(y), np.nanmax(y)) if not waiting else (np.nan, np.nan)
             yl = (lo, hi) if (np.isfinite(lo) and hi > lo) else ((lo - 0.5, lo + 0.5) if np.isfinite(lo) else (0, 1))
             pad = 0.12 * (yl[1] - yl[0])                 # room for the min / max labels
@@ -2205,7 +2530,7 @@ class Player(QtWidgets.QMainWindow):
             if D['state'] != 'wait':
                 return
             D.update(state='drag', panel=panel, pts=[pt])
-            for vb in ([self.vb1, self.vb2] if self.view == 'relative' else [self.vb1]):
+            for vb in ([self.vb1, self.vb2] if self.view in ('relative', 'dynamic') else [self.vb1]):
                 it = pg.PlotCurveItem(pen=pg.mkPen(DRAW_COLOUR, width=2))
                 vb.addItem(it)
                 D['lines'].append((vb, it))
@@ -2290,7 +2615,7 @@ class Player(QtWidgets.QMainWindow):
             vb.addItem(tx)
             items += [ln, tx]
         for it in items2:
-            it.setVisible(self.view == 'relative')
+            it.setVisible(self.view in ('relative', 'dynamic'))
         # its trace: at once in memory; from disk, in the background (one pass, with the other new ROIs)
         tr = sio.roi_trace(self.src.data, mask, self.is_rgb) if self.src.in_memory else None
         self.rois.append(dict(name=name, xy=xy, mask=mask, colour=col, items1=items1, items2=items2, trace=tr))

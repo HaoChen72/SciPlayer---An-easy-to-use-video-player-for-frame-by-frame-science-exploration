@@ -92,11 +92,18 @@ T = {
     # tool bar
     'Original': ('原始', '原始'),
     'Relative change  dF/F': ('相对变化  dF/F', '相對變化  dF/F'),
+    'Dynamic': ('动态', '動態'),
     'Relative change: (frame - F0) / F0 beside the original frame':
         ('相对变化：(帧 - F0) / F0，显示在原始帧旁边', '相對變化：(影格 - F0) / F0，顯示在原始影格旁邊'),
+    'Relative change: (frame - F0) / F0; Dynamic: temporal mean subtraction (frame - mean) beside the original frame':
+        ('相对变化：(帧 - F0) / F0；动态：时间均值减法（帧 - 时间均值），显示在原始帧旁边',
+         '相對變化：(影格 - F0) / F0；動態：時間均值減法（影格 - 時間均值），顯示在原始影格旁邊'),
     'Baseline': ('基线', '基線'),
     'frames of the player (1..N) whose mean is F0, e.g. 1-10  or  1-10, 200-210':
         ('取平均作为 F0 的帧（1..N），例如 1-10 或 1-10, 200-210', '取平均作為 F0 的影格（1..N），例如 1-10 或 1-10, 200-210'),
+    'Moving avg': ('移动平均', '移動平均'),
+    'temporal moving average window in frames (1 = no smoothing)':
+        ('时间移动平均窗口（帧数，1 = 不平滑）', '時間移動平均視窗（影格數，1 = 不平滑）'),
     'Brightness': ('亮度', '亮度'),
     'Contrast': ('对比度', '對比度'),
     'Reset': ('复原', '復原'),
@@ -123,10 +130,14 @@ T = {
     'loop: start again at the end': ('循环：播完后从头开始', '循環：播完後從頭開始'),
     'play the sound of the video (at its own frame rate)': ('播放视频的声音（按视频自身的帧率）', '播放影片的聲音（依影片本身的影格率）'),
     'dF/F range %': ('dF/F 范围 %', 'dF/F 範圍 %'),
+    'Dynamic range': ('动态范围', '動態範圍'),
     'colour range of the relative change: auto, one number (symmetric), or two numbers (low high)':
         ('相对变化的颜色范围：auto、一个数（对称）或两个数（下限 上限）', '相對變化的色彩範圍：auto、一個數（對稱）或兩個數（下限 上限）'),
+    'colour range of the right panel: auto, one number (symmetric), or two numbers (low high)':
+        ('右侧画面的颜色范围：auto、一个数（对称）或两个数（下限 上限）', '右側畫面的色彩範圍：auto、一個數（對稱）或兩個數（下限 上限）'),
     'Colour map': ('颜色映射', '色彩對應'),
     'colour map of the relative change': ('相对变化的颜色映射', '相對變化的色彩對應'),
+    'colour map of the right panel': ('右侧画面的颜色映射', '右側畫面的色彩對應'),
     'drag up or down: frame / traces': ('上下拖动：调整画面与曲线的大小', '上下拖曳：調整畫面與曲線的大小'),
     # help
     HELP_EN: ('<b>键盘与鼠标</b><br>左 / 右方向键：一帧（Shift：10 帧）<br>鼠标滚轮：逐帧滚动<br>空格键：播放 / 暂停<br>'
@@ -170,6 +181,7 @@ T = {
     'frame %d / %d': ('第 %d / %d 帧', '第 %d / %d 格'),
     '(recorded frame %d)': ('（原始第 %d 帧）', '（原始第 %d 格）'),
     '[baseline]': ('[基线]', '[基線]'),
+    '[movmean %d]': ('[移动平均 %d]', '[移動平均 %d]'),
     '(key frame while dragging)': ('（拖动中：关键帧）', '（拖曳中：關鍵格）'),
     # sound
     'no sound track in this recording': ('此记录没有声音轨', '此記錄沒有聲音軌'),
@@ -185,6 +197,9 @@ T = {
     'time (s)': ('时间 (s)', '時間 (s)'),
     'recorded frame': ('原始帧序号', '原始影格編號'),
     'computing the trace (one pass through the recording) ... %d %%': ('正在计算曲线（把记录完整读一遍）… %d %%', '正在計算曲線（把記錄完整讀一遍）… %d %%'),
+    'computing temporal mean (one pass through the recording) ... %d %%':
+        ('正在计算时间均值（把记录完整读一遍）… %d %%', '正在計算時間均值（把記錄完整讀一遍）… %d %%'),
+    'Computing temporal mean ...': ('正在计算时间均值 …', '正在計算時間均值 …'),
     'Computing the traces failed:\n%s': ('计算曲线失败：\n%s', '計算曲線失敗：\n%s'),
     'Averaging the baseline frames ...': ('正在平均基线帧 …', '正在平均基線影格 …'),
     'Frame %d cannot be shown:\n%s': ('无法显示第 %d 帧：\n%s', '無法顯示第 %d 格：\n%s'),

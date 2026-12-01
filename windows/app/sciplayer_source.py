@@ -880,9 +880,10 @@ def sample_indices(N, n=30):
 
 
 def scan(src, masks=(), want_mean=True, want_samples=True, progress=None, stop=None, proxy=None, store=None, pause=None,
-         side=None):
+         side=None, want_tmean=False):
     """decode every frame once: the whole-frame mean, the mean inside every mask, ~30 evenly spaced
-    frames (subsampled luminance) for display ranges, and (PROXY, a ProxyStore) the scrubbing copy of
+    frames (subsampled luminance) for display ranges, optionally the per-pixel temporal mean
+    (WANT_TMEAN, for the dynamic view), and (PROXY, a ProxyStore) the scrubbing copy of
     every frame, or (STORE, a MemoryStore) every frame itself. SIDE (SideFrames): frames the player has
     decoded meanwhile, prepared here as they come and not read again. While PAUSE (an Event) is set the
     pass reads nothing itself (the player is short of time), but still prepares those. PROGRESS(fraction
@@ -890,6 +891,7 @@ def scan(src, masks=(), want_mean=True, want_samples=True, progress=None, stop=N
     idxs = [np.flatnonzero(m.ravel()) for m in masks]
     N = src.N
     mean = np.full(N, np.nan) if want_mean else None
+    tmean_sum = np.zeros((src.H, src.W), np.float64) if want_tmean else None
     rois = [np.full(N, np.nan) for _ in masks]
     done = np.zeros(N, bool)
     if side is not None:
@@ -929,6 +931,8 @@ def scan(src, masks=(), want_mean=True, want_samples=True, progress=None, stop=N
         flat = f.reshape(-1, 3) if rgb else f.ravel()
         if state['mean'] is not None:
             state['mean'][k] = fast_mean(f, rgb)
+        if tmean_sum is not None:
+            tmean_sum[:] += sio.lum(f)
         for r, ix in zip(state['rois'], idxs):
             r[k] = fast_mean(flat[ix], rgb)
         if k in want:
@@ -969,5 +973,6 @@ def scan(src, masks=(), want_mean=True, want_samples=True, progress=None, stop=N
         side.done = None
     n_seen = max(state['n_seen'], len(pts) if pts else 0)
     mean = state['mean'][:n_seen] if state['mean'] is not None else None
+    tmean = (tmean_sum / max(1, state['n_done'])).astype(np.float32) if (tmean_sum is not None and state['n_done'] > 0) else None
     rois = [r[:n_seen] for r in state['rois']]
-    return dict(mean=mean, rois=rois, samples=samples, stride=st, n=n_seen, pts=pts)
+    return dict(mean=mean, tmean=tmean, rois=rois, samples=samples, stride=st, n=n_seen, pts=pts)

@@ -1,7 +1,7 @@
-# SciPlayer for Windows 1.4.1
+# SciPlayer for Windows 2.0.0
 
 The Windows 11 (64-bit) edition of SciPlayer: the same window and behaviour as
-`sciplayer.m` 0.2.0, as an installable program that needs nothing else on the
+`sciplayer.m` 2.0.0, as an installable program that needs nothing else on the
 computer (no MATLAB, no Python). It ships its own Python 3.12, Qt 6 and FFmpeg.
 
 ## Look and languages
@@ -28,7 +28,7 @@ computer (no MATLAB, no Python). It ships its own Python 3.12, Qt 6 and FFmpeg.
 
 ## Install
 
-Run `dist\SciPlayer-1.4.1-Setup-x64.exe`. It installs over an earlier version; there is no need to
+Run `dist\SciPlayer-2.0.0-Setup-x64.exe`. It installs over an earlier version; there is no need to
 uninstall that first.
 
 * The installer first asks for its language, every time it runs, with the
@@ -69,6 +69,13 @@ As in MATLAB:
   real time at that rate.
 * The relative change (dF/F) uses the baseline frames you type. Its colour
   range and colour map are next to the transport controls.
+* **Dynamic** view (right next to *Relative change dF/F*) subtracts each
+  pixel's temporal mean across the entire recording (no detrending) and
+  displays the signed residual beside the original frame (default grayscale:
+  zero = middle grey, positive = brighter, negative = darker; symmetric auto
+  scale at the 99.5th percentile of |residual|). Use **Moving avg** (in frames,
+  default 1 = no temporal smoothing) to apply temporal moving-average smoothing
+  live to both the dynamic image and the traces below.
 * ROIs: for a rectangle, drag from corner to corner. For a freehand ROI, trace
   the outline and release to close it. Esc or a right-click cancels.
 * Export traces (CSV) and Save view (PNG) work as in MATLAB.

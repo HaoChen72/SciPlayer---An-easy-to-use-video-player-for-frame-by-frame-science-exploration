@@ -18,8 +18,11 @@ function varargout = sciplayer(varargin)
 %   View "Original frames" shows the frames as recorded, nothing else - any
 %   video can be played. View "Relative change" shows, beside the original,
 %   (frame - F0) / F0 in %, with F0 the mean of the BASELINE frames you type
-%   (e.g. 1-10, or 1-10, 200-210). Its colour range and colour map are set
-%   beside the transport controls, under the frame.
+%   (e.g. 1-10, or 1-10, 200-210). View "Dynamic (mean-sub)" subtracts each
+%   pixel's temporal mean across the recording (no detrending), with an
+%   adjustable temporal moving-average window (default 1 = no smoothing).
+%   The right panel's colour range and colour map are set beside the
+%   transport controls, under the frame.
 %
 %   The frame rate (Hz) is typed in one place, at the top: it sets the time
 %   axis, and Play runs the recording in real time at that rate (10 frames/s
@@ -41,9 +44,9 @@ function varargout = sciplayer(varargin)
 %
 %   Scripting (and testing): SCIPLAYER(FIG, COMMAND, ...) with COMMAND
 %     'load', file            'goto', k              'step', n
-%     'view', 'original' | 'relative'                'baseline', '1-10'
-%     'range', 'auto' | '10' | '-5 20'               'colormap', name
-%     'fps', hz               'add_roi', 'rect' | 'freehand', XY ([n x 2])
+%     'view', 'original' | 'relative' | 'dynamic'    'baseline', '1-10'
+%     'movmean', window_frames                       'range', 'auto' | '10' | '-5 20'
+%     'colormap', name        'fps', hz              'add_roi', 'rect' | 'freehand', XY ([n x 2])
 %     'draw', 'rect' | 'freehand', PATH  (the mouse path, [n x 2] frame pixels:
 %                             press at the first point, release at the last)
 %     'remove_roi', k         'export', csv_file     'save_view', png_file
@@ -53,7 +56,7 @@ function varargout = sciplayer(varargin)
 %   Base MATLAB only (no toolbox). Runs under Octave as well (video files
 %   need Octave's video package there).
 %
-%   SciPlayer 0.2.0
+%   SciPlayer 2.0.0
 
 if nargin >= 2 && local_is_fig(varargin{1}) && ischar(varargin{2})
     out = local_command(varargin{1}, lower(varargin{2}), varargin(3:end));
@@ -101,15 +104,20 @@ h.fps = uicontrol(fig, 'Style', 'edit', 'Units', 'normalized', 'Position', [0.66
     'empty = frame numbers, playback at 10 frames/s (the video''s own rate is filled in when it has one)']);
 h.export = btn([0.735 0.955 0.125 0.036], 'Export traces (CSV)', @(s_, e_) local_export(fig, ''));
 h.save = btn([0.866 0.955 0.126 0.036], 'Save view (PNG)', @(s_, e_) local_save_view(fig, ''));
-% ---- row 2: view, baseline, ROIs ---------------------------------------------
+% ---- row 2: view, baseline, moving avg, ROIs ---------------------------------
 txt([0.008 0.909 0.034 0.034], 'View:');
 h.view = uicontrol(fig, 'Style', 'popupmenu', 'Units', 'normalized', 'Position', [0.042 0.913 0.160 0.036], ...
-    'String', {'Original frames', 'Relative change (dF/F)'}, 'Value', 1, 'TooltipString', 'Relative change: (frame - F0) / F0 beside the original frame', ...
-    'Callback', @(s_, e_) local_set_view(fig, local_iff(get(s_, 'Value') == 2, 'relative', 'original')));
-txt([0.204 0.909 0.096 0.034], 'Baseline frames:', 'HorizontalAlignment', 'right');
+    'String', {'Original frames', 'Relative change (dF/F)', 'Dynamic (mean-sub)'}, 'Value', 1, ...
+    'TooltipString', 'Relative change: (frame - F0) / F0; Dynamic: temporal mean subtraction (frame - mean) beside the original frame', ...
+    'Callback', @(s_, e_) local_set_view(fig, local_pick({'original', 'relative', 'dynamic'}, get(s_, 'Value'))));
+h.base_lbl = txt([0.204 0.909 0.096 0.034], 'Baseline frames:', 'HorizontalAlignment', 'right');
 h.base = uicontrol(fig, 'Style', 'edit', 'Units', 'normalized', 'Position', [0.302 0.913 0.068 0.036], 'String', '1-10', ...
     'Callback', @(s_, e_) local_set_baseline(fig, get(s_, 'String')), ...
     'TooltipString', 'frames of the player (1..N) whose mean is F0, e.g. 1-10  or  1-10, 200-210');
+h.movmean_lbl = txt([0.378 0.909 0.094 0.034], 'Moving avg:', 'HorizontalAlignment', 'right');
+h.movmean = uicontrol(fig, 'Style', 'edit', 'Units', 'normalized', 'Position', [0.474 0.913 0.046 0.036], 'String', '1', ...
+    'Callback', @(s_, e_) local_set_movmean(fig, str2double(get(s_, 'String'))), ...
+    'TooltipString', 'temporal moving average window in frames for Dynamic view (1 = no smoothing)');
 h.roi_rect = btn([0.696 0.913 0.098 0.036], 'ROI: rectangle', @(s_, e_) local_add_roi(fig, 'rect', []), ...
     'TooltipString', 'press the left button on the frame, drag to the opposite corner, release (Esc: cancel)');
 h.roi_free = btn([0.797 0.913 0.098 0.036], 'ROI: freehand', @(s_, e_) local_add_roi(fig, 'freehand', []), ...
@@ -152,7 +160,8 @@ h.trace_note = txt([0.010 0.004 0.98 0.030], ['Arrows: one frame (Shift: 10);   
     'ForegroundColor', [0.35 0.35 0.35]);
 h.trace_ax = []; h.cursor = []; h.roi_lines = {};
 S = struct('h', h, 'opts', opts, 'loaded', false, 'cur', 1, 'N', 0, 'view', 'original', 'rois', struct('name', {}, 'xy', {}, 'mask', {}, ...
-    'color', {}, 'trace', {}), 'roi_count', 0, 'answers', {{}}, 'cmap', 'blue-white-red', 'range_str', 'auto', 'base_str', '1-10');
+    'color', {}, 'trace', {}), 'roi_count', 0, 'answers', {{}}, 'cmap', 'blue-white-red', 'cmap_rel', 'blue-white-red', 'cmap_dyn', 'gray', ...
+    'range_str', 'auto', 'dyn_range_str', 'auto', 'clim_dff', [-1 1], 'clim_dyn', [-1 1], 'base_str', '1-10', 'tmean', [], 'movmean', 1);
 setappdata(fig, 'S', S);
 local_enable(fig, 'off');
 end
@@ -193,9 +202,10 @@ S.is_rgb = ndims(data) == 4; S.H = size(data, 1); S.W = size(data, 2);
 S.file = file; S.info = info; S.p = p; S.loaded = true; S.cur = 1; S.fps = info.fps;
 S.reduced = p.bin > 1 || p.step > 1 || p.first > 1 || p.last < info.N || (info.Cs == 3 && p.gray);
 S.base_str = sprintf('1-%d', min(10, S.N)); S.base = []; S.F0 = [];
+S.tmean = []; S.movmean = 1; S.dyn_range_str = 'auto'; S.clim_dyn = [-1 1];
 S.clim_raw = local_raw_clim(S);
 setappdata(fig, 'S', S);
-set(S.h.base, 'String', S.base_str); set(S.h.fps, 'String', local_iff(isfinite(S.fps), sprintf('%.4g', S.fps), ''));
+set(S.h.base, 'String', S.base_str); set(S.h.movmean, 'String', '1'); set(S.h.fps, 'String', local_iff(isfinite(S.fps), sprintf('%.4g', S.fps), ''));
 set(S.h.slider, 'Min', 1, 'Max', max(2, S.N), 'Value', 1, 'SliderStep', [1, 10] / max(1, S.N - 1));
 cls = class(data); mb = numel(data) * local_bytes_per(cls) / 1e6;
 red = ''; if S.reduced, red = sprintf(';   reduced: %s', local_reduction_text(info, p)); end
@@ -204,6 +214,7 @@ set(S.h.info, 'String', sprintf('%s:   %d x %d px%s, %d frames%s, %s;   %s in me
 local_enable(fig, 'on');
 set(S.h.slider, 'Enable', local_iff(S.N > 1, 'on', 'off')); set(S.h.img1, 'Visible', 'on'); if ishghandle(S.h.hint), delete(S.h.hint); end
 local_layout(fig); local_set_baseline(fig, S.base_str);
+if strcmp(S.view, 'dynamic'), local_ensure_tmean(fig); end
 local_traces(fig); local_show(fig);
 end
 
@@ -416,24 +427,27 @@ end
 % display
 % =========================================================================
 function local_layout(fig)
-% one panel (original) or two (original | relative change)
+% one panel (original) or two (original | relative change or dynamic)
 S = getappdata(fig, 'S'); h = S.h;
-rel = strcmp(S.view, 'relative');
+rel = strcmp(S.view, 'relative'); dyn = strcmp(S.view, 'dynamic'); two = rel || dyn;
 if ~isempty(h.cb2) && ishghandle(h.cb2), delete(h.cb2); end
 h.cb2 = [];
-if rel
+if two
     set(h.ax1, 'Position', [0.010 0.365 0.460 0.495]);
     set(h.ax2, 'Position', [0.478 0.365 0.460 0.495], 'Visible', 'off'); set(h.img2, 'Visible', 'on');
-    h.cb2 = colorbar(h.ax2, 'eastoutside'); try, ylabel(h.cb2, 'dF/F (%)'); catch, end
+    h.cb2 = colorbar(h.ax2, 'eastoutside'); try, ylabel(h.cb2, local_iff(dyn, '\DeltaF (a.u.)', 'dF/F (%)')); catch, end
     set(h.ax2, 'Position', [0.478 0.365 0.460 0.495]);           % (the colour bar must not shrink the frame)
     set(h.cb2, 'Position', [0.944 0.40 0.011 0.42]);
 else
     set(h.ax1, 'Position', [0.010 0.365 0.980 0.495]);
     set(h.img2, 'Visible', 'off');
 end
-for r = 1:numel(h.roi_lines), set(h.roi_lines{r}(3:4), 'Visible', local_iff(rel, 'on', 'off')); end
-if S.loaded, set([h.range_lbl h.range h.cmap_lbl h.cmap], 'Enable', local_iff(rel, 'on', 'off')); end
+set(h.range_lbl, 'String', local_iff(dyn, 'Dynamic range:', 'dF/F range (%):'));
+for r = 1:numel(h.roi_lines), set(h.roi_lines{r}(3:4), 'Visible', local_iff(two, 'on', 'off')); end
 if S.loaded
+    set([h.range_lbl h.range h.cmap_lbl h.cmap], 'Enable', local_iff(two, 'on', 'off'));
+    set([h.movmean_lbl h.movmean], 'Enable', local_iff(dyn, 'on', 'off'));
+    set([h.base_lbl h.base], 'Enable', local_iff(dyn, 'off', 'on'));
     set(h.img1, 'CData', local_frame_display(S, S.cur));
     set(h.ax1, 'XLim', [0.5 S.W + 0.5], 'YLim', [0.5 S.H + 0.5]); set(h.ax2, 'XLim', [0.5 S.W + 0.5], 'YLim', [0.5 S.H + 0.5]);
     if ~S.is_rgb, set(h.ax1, 'CLim', S.clim_raw); end
@@ -449,6 +463,9 @@ set(h.img1, 'CData', local_frame_display(S, k));
 if strcmp(S.view, 'relative') && ~isempty(S.F0)
     d = (local_lum(local_frame(S, k)) - S.F0) ./ S.F0 * 100; d(~S.F0ok) = NaN;
     set(h.img2, 'CData', d, 'AlphaData', double(isfinite(d)));
+elseif strcmp(S.view, 'dynamic') && ~isempty(S.tmean)
+    d = local_dyn_frame(S, k);
+    set(h.img2, 'CData', d, 'AlphaData', double(isfinite(d)));
 end
 x = S.x(k);
 for r = 1:numel(h.cursor), if ishghandle(h.cursor(r)), set(h.cursor(r), 'XData', [x x]); end, end
@@ -457,9 +474,26 @@ ttl = sprintf('frame %d / %d', k, S.N);
 if S.reduced, ttl = sprintf('%s   (recorded frame %d)', ttl, S.kept(k)); end
 if isfinite(S.fps), ttl = sprintf('%s     t = %.3f s', ttl, S.x(k)); end
 if strcmp(S.view, 'relative') && any(S.base == k), ttl = [ttl '     [baseline]']; end
+if strcmp(S.view, 'dynamic') && S.movmean > 1, ttl = sprintf('%s     [movmean %d]', ttl, S.movmean); end
 set(h.title, 'String', ttl);
 set(fig, 'Name', sprintf('SciPlayer - %s - frame %d / %d', local_short(S.file), k, S.N));
 try, drawnow('limitrate'); catch, drawnow; end
+end
+
+function d = local_dyn_frame(S, k)
+% dynamic residual for frame k: temporal mean subtraction (no detrending) + moving average
+w = max(1, round(S.movmean));
+if w <= 1 || S.N <= 1
+    d = local_lum(local_frame(S, k)) - S.tmean;
+    return;
+end
+lo = max(1, k - floor(w / 2));
+hi = min(S.N, k + floor((w - 1) / 2));
+acc = zeros(S.H, S.W, 'double');
+for tau = lo:hi
+    acc = acc + double(local_lum(local_frame(S, tau)));
+end
+d = single(acc / (hi - lo + 1)) - S.tmean;
 end
 
 function f = local_frame(S, k)
@@ -571,11 +605,38 @@ end
 % view, baseline, colour
 % =========================================================================
 function local_set_view(fig, v)
-S = getappdata(fig, 'S'); S.view = v; setappdata(fig, 'S', S);
-set(S.h.view, 'Value', local_iff(strcmp(v, 'relative'), 2, 1));
-if ~S.loaded, return; end
+if ~any(strcmp(v, {'original', 'relative', 'dynamic'})), v = 'original'; end
+S = getappdata(fig, 'S'); S.view = v;
+if strcmp(v, 'dynamic'), S.cmap = S.cmap_dyn; elseif strcmp(v, 'relative'), S.cmap = S.cmap_rel; end
+setappdata(fig, 'S', S);
+idx = find(strcmp({'original', 'relative', 'dynamic'}, v), 1);
+set(S.h.view, 'Value', idx);
+names = local_cmap_names(); set(S.h.cmap, 'Value', max(1, find(strcmp(names, S.cmap), 1)));
+set(S.h.range, 'String', local_iff(strcmp(v, 'dynamic'), S.dyn_range_str, S.range_str));
+if ~S.loaded, local_layout(fig); return; end
 if strcmp(v, 'relative') && isempty(S.F0), local_set_baseline(fig, S.base_str); end
+if strcmp(v, 'dynamic') && isempty(S.tmean), local_ensure_tmean(fig); end
 local_layout(fig); local_apply_cmap(fig); local_traces(fig); local_show(fig);
+end
+
+function local_ensure_tmean(fig)
+S = getappdata(fig, 'S'); if ~S.loaded || ~isempty(S.tmean), return; end
+acc = zeros(S.H, S.W, 'double');
+for k = 1:S.N, acc = acc + double(local_lum(local_frame(S, k))); end
+S.tmean = single(acc / max(1, S.N));
+setappdata(fig, 'S', S);
+local_set_range_for(fig, 'dynamic', S.dyn_range_str);
+end
+
+function local_set_movmean(fig, w)
+S = getappdata(fig, 'S');
+if ischar(w) || isstring(w), w = str2double(w); end
+if ~(isfinite(w) && w >= 1), w = S.movmean; end
+w = max(1, round(w));
+if S.loaded, w = min(w, max(1, S.N)); end
+S.movmean = w; setappdata(fig, 'S', S);
+set(S.h.movmean, 'String', num2str(w));
+if S.loaded && strcmp(S.view, 'dynamic'), local_traces(fig); local_show(fig); end
 end
 
 function local_set_baseline(fig, str)
@@ -588,35 +649,78 @@ for k = b, F0 = F0 + local_lum(local_frame(S, k)); end
 F0 = F0 / numel(b);
 S.F0ok = abs(F0) > max(eps('single'), 1e-6 * max(abs(F0(:)))); S.F0 = F0; S.F0(~S.F0ok) = NaN;
 setappdata(fig, 'S', S);
-local_set_range(fig, S.range_str);
+local_set_range_for(fig, 'relative', S.range_str);
 if strcmp(S.view, 'relative'), local_traces(fig); local_show(fig); end
 end
 
 function local_set_range(fig, str)
-% dF/F colour range: auto (symmetric 99th percentile of |dF/F| over up to 30 frames), a, or [lo hi]
-S = getappdata(fig, 'S'); if ~S.loaded || isempty(S.F0), return; end
+S = getappdata(fig, 'S');
+mode = local_iff(strcmp(S.view, 'dynamic'), 'dynamic', 'relative');
+local_set_range_for(fig, mode, str);
+end
+
+function local_set_range_for(fig, mode, str)
+% colour range: auto, a (symmetric), or [lo hi]
+S = getappdata(fig, 'S'); if ~S.loaded, return; end
+if strcmp(mode, 'relative') && isempty(S.F0), return; end
+if strcmp(mode, 'dynamic') && isempty(S.tmean), return; end
 v = sscanf(strrep(strtrim(str), ',', ' '), '%f').';
 if strcmpi(strtrim(str), 'auto') || isempty(v)
-    ks = unique(round(linspace(1, S.N, min(30, S.N)))); a = [];
-    for k = ks, d = (local_lum(local_frame(S, k)) - S.F0) ./ S.F0 * 100; d = abs(d(isfinite(d))); a = [a; d(1:max(1, floor(numel(d) / 1e5)):end)]; end %#ok<AGROW>
-    a = sort(double(a)); lim = 1; if ~isempty(a), lim = max(a(max(1, round(0.99 * numel(a)))), 1e-3); end
-    cl = [-lim lim]; str = 'auto';
+    if strcmp(mode, 'dynamic')
+        % 99.5th percentile of |frame - tmean| at movmean=1 (matches step2_filter_dynamic_video)
+        n_fr = min(S.N, 60); if S.N * S.H * S.W <= 2e6, n_fr = S.N; end
+        ks = unique(round(linspace(1, S.N, n_fr)));
+        a = [];
+        for k = ks
+            d = abs(local_lum(local_frame(S, k)) - S.tmean);
+            d = d(isfinite(d));
+            a = [a; d(1:max(1, floor(numel(d) / max(1, floor(2e6 / numel(ks))))):end)]; %#ok<AGROW>
+        end
+        a = sort(double(a));
+        lim = 0;
+        if ~isempty(a)
+            idx = max(1, min(numel(a), ceil(0.995 * numel(a))));
+            lim = a(idx);
+            if ~(isfinite(lim) && lim > 0), lim = a(end); end
+        end
+        if ~(isfinite(lim) && lim > 0), lim = 1; end
+        cl = [-lim lim]; str = 'auto';
+    else
+        ks = unique(round(linspace(1, S.N, min(30, S.N)))); a = [];
+        for k = ks, d = (local_lum(local_frame(S, k)) - S.F0) ./ S.F0 * 100; d = abs(d(isfinite(d))); a = [a; d(1:max(1, floor(numel(d) / 1e5)):end)]; end %#ok<AGROW>
+        a = sort(double(a)); lim = 1; if ~isempty(a), lim = max(a(max(1, round(0.99 * numel(a)))), 1e-3); end
+        cl = [-lim lim]; str = 'auto';
+    end
 elseif numel(v) == 1, cl = [-abs(v) abs(v)];
 else, cl = sort(v(1:2)); if cl(2) == cl(1), cl(2) = cl(1) + 1; end
 end
-S.range_str = str; S.clim_dff = cl; set(S.h.range, 'String', str); setappdata(fig, 'S', S);
-set(S.h.ax2, 'CLim', cl);
+if strcmp(mode, 'dynamic')
+    S.dyn_range_str = str; S.clim_dyn = cl;
+else
+    S.range_str = str; S.clim_dff = cl;
+end
+setappdata(fig, 'S', S);
+if strcmp(S.view, mode) || (~strcmp(S.view, 'dynamic') && strcmp(mode, 'relative'))
+    set(S.h.range, 'String', str);
+    set(S.h.ax2, 'CLim', cl);
+end
 end
 
 function local_set_cmap(fig, name)
-S = getappdata(fig, 'S'); S.cmap = name; setappdata(fig, 'S', S);
+S = getappdata(fig, 'S'); S.cmap = name;
+if strcmp(S.view, 'dynamic'), S.cmap_dyn = name; else, S.cmap_rel = name; end
+setappdata(fig, 'S', S);
 names = local_cmap_names(); set(S.h.cmap, 'Value', max(1, find(strcmp(names, name), 1)));
 local_apply_cmap(fig);
 end
 
 function local_apply_cmap(fig)
 S = getappdata(fig, 'S'); colormap(S.h.ax2, local_cmap(S.cmap, 256));
-if isfield(S, 'clim_dff'), set(S.h.ax2, 'CLim', S.clim_dff); end
+if strcmp(S.view, 'dynamic') && isfield(S, 'clim_dyn')
+    set(S.h.ax2, 'CLim', S.clim_dyn);
+elseif isfield(S, 'clim_dff')
+    set(S.h.ax2, 'CLim', S.clim_dff);
+end
 end
 
 function local_set_fps(fig, v)
@@ -635,7 +739,7 @@ function local_traces(fig)
 S = getappdata(fig, 'S'); h = S.h; if ~S.loaded, return; end
 delete(h.trace_ax(ishghandle(h.trace_ax))); h.trace_ax = []; h.cursor = [];
 if isfinite(S.fps), S.x = (S.kept - 1) / S.fps; xl = 'time (s)'; else, S.x = S.kept; xl = 'recorded frame'; end
-rel = strcmp(S.view, 'relative');
+rel = strcmp(S.view, 'relative'); dyn = strcmp(S.view, 'dynamic');
 names = [{'whole frame'}, {S.rois.name}]; ys = [{S.mean_trace}, {S.rois.trace}]; cols = [{[0.25 0.25 0.25]}, {S.rois.color}];
 nr = numel(names); y0 = 0.085; y1 = 0.285; gap = 0.006; hh = (y1 - y0 - gap * (nr - 1)) / nr;
 xr = [S.x(1), S.x(end)]; if ~(xr(2) > xr(1)), xr = xr(1) + [-0.5 0.5]; end
@@ -644,7 +748,11 @@ for r = 1:nr
     hold(ax, 'on');
     y = double(ys{r}); unit = 'a.u.';
     if rel && ~isempty(S.base)
-        b0 = mean(y(S.base)); y = (y - b0) / max(abs(b0), eps) * 100; unit = '%';
+        b0 = mean(y(S.base)); y = (y - b0) / max(abs(b0), eps) * 100; unit = 'dF/F, %';
+    elseif dyn
+        fin = isfinite(y);
+        if any(fin), y = local_movmean_1d(y - mean(y(fin)), S.movmean); end
+        unit = '\DeltaF, a.u.';
     end
     yl = [min(y), max(y)]; if ~all(isfinite(yl)), yl = [0 1]; end; if ~(yl(2) > yl(1)), yl = yl(1) + [-0.5 0.5]; end
     yl = yl + [-0.06 0.06] * diff(yl);
@@ -659,7 +767,7 @@ for r = 1:nr
     grid(ax, 'on');
     % ticks at the row's own lowest and highest value (each row has its own scale)
     yv = [min(y), max(y)]; if yv(2) > yv(1), set(ax, 'YTick', yv, 'YTickLabel', {sprintf('%.4g', yv(1)), sprintf('%.4g', yv(2))}); end
-    ylabel(ax, sprintf('%s\n(%s)', names{r}, local_iff(rel, ['dF/F, ' unit], unit)), 'Color', cols{r}, 'FontSize', 8, 'Rotation', 0, ...
+    ylabel(ax, sprintf('%s\n(%s)', names{r}, unit), 'Color', cols{r}, 'FontSize', 8, 'Rotation', 0, ...
         'HorizontalAlignment', 'right', 'VerticalAlignment', 'middle');
     if r < nr, set(ax, 'XTickLabel', {}); else, xlabel(ax, xl); end
     h.trace_ax(r) = ax;
@@ -714,7 +822,7 @@ S.rois(end+1) = struct('name', nm, 'xy', xy, 'mask', mask, 'color', c, 'trace', 
 h = S.h; xc = [xy(:, 1); xy(1, 1)]; yc = [xy(:, 2); xy(1, 2)];
 l1 = plot(h.ax1, xc, yc, '-', 'Color', c, 'LineWidth', 1.5); t1 = text(h.ax1, xy(1, 1), xy(1, 2), [' ' nm], 'Color', c, 'FontWeight', 'bold', 'VerticalAlignment', 'bottom');
 l2 = plot(h.ax2, xc, yc, '-', 'Color', c, 'LineWidth', 1.5); t2 = text(h.ax2, xy(1, 1), xy(1, 2), [' ' nm], 'Color', c, 'FontWeight', 'bold', 'VerticalAlignment', 'bottom');
-vis = local_iff(strcmp(S.view, 'relative'), 'on', 'off'); set([l2 t2], 'Visible', vis);
+vis = local_iff(strcmp(S.view, 'relative') || strcmp(S.view, 'dynamic'), 'on', 'off'); set([l2 t2], 'Visible', vis);
 h.roi_lines{end+1} = [l1 t1 l2 t2]; S.h = h; setappdata(fig, 'S', S);
 local_traces(fig); local_show(fig);
 end
@@ -731,7 +839,7 @@ function xy = local_draw(fig, shape, path)
 S = getappdata(fig, 'S'); h = S.h; xy = [];
 if nargin < 3, path = []; end
 if isappdata(fig, 'roi_draw'), return; end                 % already drawing
-axs = h.ax1; if strcmp(S.view, 'relative'), axs = [h.ax1 h.ax2]; end
+axs = h.ax1; if strcmp(S.view, 'relative') || strcmp(S.view, 'dynamic'), axs = [h.ax1 h.ax2]; end
 D = struct('shape', shape, 'axs', axs, 'ax', [], 'pts', zeros(0, 2), 'lines', [], 'state', 'wait', 'xy', []);
 setappdata(fig, 'roi_draw', D);
 old = struct('title', get(h.title, 'String'), 'tcol', get(h.title, 'ForegroundColor'), 'pointer', get(fig, 'Pointer'), ...
@@ -948,6 +1056,7 @@ switch cmd
     case 'step', local_step(fig, a{1});
     case 'view', local_set_view(fig, a{1});
     case 'baseline', local_set_baseline(fig, a{1});
+    case 'movmean', local_set_movmean(fig, a{1});
     case 'range', local_set_range(fig, a{1});
     case 'colormap', local_set_cmap(fig, a{1});
     case 'fps', local_set_fps(fig, a{1});
@@ -994,9 +1103,25 @@ end
 % =========================================================================
 function local_enable(fig, st)
 S = getappdata(fig, 'S'); h = S.h;
-for c = {'export', 'save', 'view', 'base', 'range', 'cmap', 'roi_rect', 'roi_free', 'roi_del', 'prev', 'next', 'frame', 'play', 'loop', 'fps', 'slider', 'range_lbl', 'cmap_lbl'}
+for c = {'export', 'save', 'view', 'base_lbl', 'base', 'movmean_lbl', 'movmean', 'range', 'cmap', 'roi_rect', 'roi_free', 'roi_del', 'prev', 'next', 'frame', 'play', 'loop', 'fps', 'slider', 'range_lbl', 'cmap_lbl'}
     set(h.(c{1}), 'Enable', st);
 end
+end
+
+function out = local_movmean_1d(y, w)
+% 1-D moving average matching MATLAB movmean(y, w, 'Endpoints', 'shrink') (base MATLAB / Octave)
+w = max(1, round(w)); n = numel(y);
+if w <= 1 || n == 0, out = y; return; end
+fin = isfinite(y); yv = y; yv(~fin) = 0;
+cs = [0, cumsum(yv(:).')];
+cc = [0, cumsum(double(fin(:).'))];
+idx = 1:n;
+lo = max(1, idx - floor(w / 2));
+hi = min(n, idx + floor((w - 1) / 2));
+cnt = cc(hi + 1) - cc(lo);
+out = nan(size(y));
+ok = cnt > 0;
+out(ok) = (cs(hi(ok) + 1) - cs(lo(ok))) ./ cnt(ok);
 end
 
 function b = local_parse_frames(str, N)

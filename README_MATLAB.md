@@ -1,4 +1,4 @@
-# SciPlayer 0.2.0
+# SciPlayer 2.0.0
 
 A video player for scientific recordings, in MATLAB. Open a recording, scrub
 and play it like any video, and, when you want, see the relative change of
@@ -50,6 +50,9 @@ option: `sciplayer(file, struct('limit_gb', 8))`.
   recording as it is, so any video can be played. *View: Relative change*
   shows, beside it, `(frame − F0) / F0` in %, with F0 the mean of the
   **baseline frames** you type (`1-10`, or several ranges: `1-10, 200-210`).
+  *View: Dynamic (mean-sub)* subtracts each pixel's temporal mean across the
+  recording (no detrending) and lets you adjust the **Moving avg** window
+  in frames (default `1` = no temporal smoothing).
 * **Transport** – the slider scrubs (live while dragging), ◀ / ▶ step one
   frame, the frame box jumps, *Play* / *Pause* in real time at the frame
   rate, *loop*. On the same row, active in the relative view: *dF/F range*
@@ -88,7 +91,8 @@ sciplayer(fig, 'export', 'run1_traces.csv');
 S = sciplayer(fig, 'state');          % everything but the frames
 ```
 
-Commands: `load`, `goto`, `step`, `view`, `baseline`, `range`, `colormap`,
+Commands: `load`, `goto`, `step`, `view` (`original`, `relative`, or `dynamic`),
+`baseline`, `movmean`, `range`, `colormap`,
 `fps`, `add_roi` (`rect` or `freehand`; `poly` is accepted too), `draw`,
 `remove_roi`, `export`, `save_view`, `play`, `state`,
 `answers` (answers for the next dialogs, in order).
@@ -101,6 +105,14 @@ response and a moving blob, and checks 16 things: what is read, the traces
 against the truth, the relative-change image, ROIs, the export, playback,
 grey-as-RGB video, colour video and the size check. (`sciplayer_selftest.m` is
 not part of this repository yet.)
+
+## Version 2.0.0 (2026-12-01)
+
+Added **Dynamic (mean-sub)** view (temporal mean subtraction across all frames,
+no detrending, 99.5th-percentile symmetric auto scale with grayscale default)
+and an adjustable **Moving avg** window in frames (default `1`, matching
+`movmean(..., W, 'Endpoints', 'shrink')`), plus the `'movmean'` scripting
+command.
 
 ## Version 0.2.0 (2026-10-30)
 

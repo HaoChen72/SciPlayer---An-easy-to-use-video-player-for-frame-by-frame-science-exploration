@@ -588,3 +588,64 @@ def roi_trace(data, mask, is_rgb):
         else:
             tr[k0:k0 + bs] = blk.reshape(blk.shape[0], -1)[:, idx].mean(axis=1, dtype=np.float64)
     return tr
+
+
+def movmean_window(k, w, n):
+    """0-based half-open slice [lo, hi) matching MATLAB movmean(..., w, 'Endpoints', 'shrink')"""
+    w = max(1, int(w))
+    lo = max(0, int(k) - (w // 2))
+    hi = min(int(n), int(k) + ((w - 1) // 2) + 1)
+    return lo, hi
+
+
+def movmean_1d(y, w):
+    """1-D moving average matching MATLAB movmean(y, w, 'Endpoints', 'shrink') (NaN-safe, O(N))"""
+    y = np.asarray(y, float)
+    w = max(1, int(w))
+    n = y.size
+    if w <= 1 or n == 0:
+        return y.copy()
+    valid = np.isfinite(y)
+    yv = np.where(valid, y, 0.0)
+    cs = np.concatenate(([0.0], np.cumsum(yv)))
+    cc = np.concatenate(([0], np.cumsum(valid.astype(np.int64))))
+    idx = np.arange(n)
+    lo = np.maximum(0, idx - (w // 2))
+    hi = np.minimum(n, idx + ((w - 1) // 2) + 1)
+    cnt = cc[hi] - cc[lo]
+    out = np.full(n, np.nan)
+    ok = cnt > 0
+    out[ok] = (cs[hi[ok]] - cs[lo[ok]]) / cnt[ok]
+    return out
+
+
+def temporal_mean(data, is_rgb, progress=None):
+    """per-pixel temporal mean of luminance across all frames of an in-memory recording (float32)"""
+    n, H, W = data.shape[0], data.shape[1], data.shape[2]
+    acc = np.zeros((H, W), np.float64)
+    bs = max(1, min(64, int(5e7 // max(1, H * W))))
+    for k0 in range(0, n, bs):
+        blk = data[k0:k0 + bs]
+        if is_rgb:
+            b = blk.astype(np.float32, copy=False)
+            acc += (0.299 * b[..., 0] + 0.587 * b[..., 1] + 0.114 * b[..., 2]).sum(axis=0, dtype=np.float64)
+        else:
+            acc += blk.sum(axis=0, dtype=np.float64)
+        if progress is not None:
+            progress(min(1.0, (k0 + blk.shape[0]) / max(1, n)))
+    return (acc / max(1, n)).astype(np.float32)
+
+
+def robust_abs_percentile(vals, pct=99.5, max_samples=2000000):
+    """PCT-th percentile of |VALS|, subsampling to at most MAX_SAMPLES values (matches step2_filter_dynamic_video)"""
+    a = np.asarray(vals).ravel()
+    if a.size == 0:
+        return 0.0
+    stride = max(1, a.size // int(max_samples))
+    s = np.abs(a[::stride].astype(np.float32, copy=False))
+    s = s[np.isfinite(s)]
+    if s.size == 0:
+        return 0.0
+    s.sort()
+    idx = max(0, min(s.size - 1, int(np.ceil((pct / 100.0) * s.size)) - 1))
+    return float(s[idx])

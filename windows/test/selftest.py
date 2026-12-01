@@ -1,4 +1,5 @@
-import os, sys, time, numpy as np
+import os, sys, tempfile, time, numpy as np
+TMP = tempfile.gettempdir()
 os.environ['SCIPLAYER_TEST'] = '1'
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'app'))
 from PySide6 import QtWidgets, QtCore, QtGui
@@ -50,6 +51,36 @@ w.set_range('60'); chk(w.clim_dff == (-60, 60), 'range 60 -> [-60 60]'); w.set_r
 w.set_range('auto'); chk(w.range_str == 'auto' and w.clim_dff[1] > 0, 'range auto (%.3g)' % w.clim_dff[1])
 for c in sp.CMAP_NAMES: w.set_cmap(c)
 chk(True, 'all colour maps')
+w.set_cmap('blue-white-red')
+# --- dynamic view: temporal mean subtraction (no detrending) + moving average window
+w.set_view('dynamic'); app.processEvents()
+chk(w.c_view.currentIndex() == 2 and w.cmap == 'gray' and w.e_movmean.isVisible() and not w.e_base.isVisible() and w.movmean == 1,
+    'dynamic view: segmented button 3, gray default cmap, moving avg shown (default 1), baseline hidden')
+tmean_ref = truth.astype(np.float64).mean(axis=0).astype(np.float32)
+chk(w.tmean is not None and np.allclose(w.tmean, tmean_ref, atol=1e-4), 'dynamic temporal mean = exact per-pixel mean')
+w.goto(80); app.processEvents()
+R1_ref = truth.astype(np.float32) - tmean_ref[None, :, :]
+chk(np.allclose(w.img2.image, R1_ref[80], atol=1e-4), 'dynamic movmean=1 frame matches frame - temporal_mean')
+scale_ref = sio.robust_abs_percentile(R1_ref, 99.5)
+chk(w.dyn_range_str == 'auto' and np.isclose(w.clim_dyn[1], scale_ref, rtol=1e-3),
+    'dynamic auto scale = 99.5th pct of |R| at movmean=1 (%.3g)' % w.clim_dyn[1])
+chk(np.allclose(w.trace_rows[0]['y'], tr - tr.mean(), atol=1e-4), 'dynamic movmean=1 whole-frame trace = y - mean(y)')
+# moving average windows (odd, even, endpoints shrink)
+for mw in (3, 4, 5):
+    w.set_movmean(mw); app.processEvents()
+    ok_mw = True
+    for fk in (0, 1, 80, 119):
+        w.goto(fk); app.processEvents()
+        lo, hi = sio.movmean_window(fk, mw, 120)
+        ref_fk = R1_ref[lo:hi].mean(axis=0)
+        if not np.allclose(w.img2.image, ref_fk, atol=1e-3):
+            ok_mw = False
+    ref_tr = sio.movmean_1d(tr - tr.mean(), mw)
+    chk(ok_mw and np.allclose(w.trace_rows[0]['y'], ref_tr, atol=1e-4) and np.isclose(w.clim_dyn[1], scale_ref, rtol=1e-3),
+        'dynamic movmean=%d: frames (including endpoints) & trace exact, auto scale preserved' % mw)
+w.set_movmean(1); w.set_view('relative'); app.processEvents()
+chk(w.cmap == 'blue-white-red' and w.e_base.isVisible() and not w.e_movmean.isVisible(),
+    'switching back to relative restores blue-white-red cmap and baseline control')
 # --- ROIs: scripted drags
 w.draw_path('rect', [(51, 31), (55, 35), (60, 39), (66, 41)])
 chk(len(w.rois) == 1 and w.rois[0]['mask'].sum() == 16 * 11, 'rect drag -> 16 x 11 px (%d)' % w.rois[0]['mask'].sum())
@@ -68,14 +99,14 @@ chk(len(w.trace_rows) == 4, 'one trace row per signal')
 w.draw_start('freehand'); chk(w.title.text().startswith('ROI freehand'), 'title says how to draw'); w.draw_end()
 chk(w.drawing is None and w.title.text().startswith('frame'), 'Esc / cancel restores the title')
 # --- export
-w.export_csv('/tmp/tr.csv'); L = open('/tmp/tr.csv').read().splitlines()
+w.export_csv(os.path.join(TMP, 'tr.csv')); L = open(os.path.join(TMP, 'tr.csv')).read().splitlines()
 hdr = L[4].split(','); row = L[5 + 80].split(',')
 chk(L[1].startswith('% ROI 1 outline x:') and hdr[:4] == ['frame', 'recorded_frame', 'time_s', 'whole_frame_mean'] and len(L) == 5 + 120, 'CSV layout')
 chk(abs(float(row[3]) - tr[80]) < 1e-3 and abs(float(row[2]) - 4.0) < 1e-9, 'CSV values')
-w.goto(80); chk(w.save_view('/tmp/view_rel.png') and os.path.getsize('/tmp/view_rel.png') > 20000, 'save view PNG')
+w.goto(80); chk(w.save_view(os.path.join(TMP, 'view_rel.png')) and os.path.getsize(os.path.join(TMP, 'view_rel.png')) > 20000, 'save view PNG')
 # --- brightness and contrast: how the original is drawn, never its values
 im1, im2, f80 = w.img1.image.copy(), w.img2.image.copy(), w.frame(80).copy()
-ys = [r['y'].copy() for r in w.trace_rows]; csv0 = open('/tmp/tr.csv').read()
+ys = [r['y'].copy() for r in w.trace_rows]; csv0 = open(os.path.join(TMP, 'tr.csv')).read()
 chk(np.allclose(w.img1.levels, w.clim_raw) and not w.b_look_reset.isEnabled(), 'brightness and contrast at 0: the normal display range')
 w.s_bright.setValue(40); w.s_contrast.setValue(50); app.processEvents()
 lo, hi = w.clim_raw; wd = (hi - lo) / 2; mid = (lo + hi) / 2 - 0.4 * (hi - lo)
@@ -84,7 +115,7 @@ chk(np.allclose(w.img1.levels, (mid - wd / 2, mid + wd / 2)) and w.b_look_reset.
 chk(np.array_equal(w.img1.image, im1) and np.array_equal(w.frame(80), f80), 'the drawn values and the frame are unchanged')
 chk(np.array_equal(w.img2.image, im2, equal_nan=True) and all(np.array_equal(a, r['y'], equal_nan=True) for a, r in zip(ys, w.trace_rows)),
     'dF/F image and every trace unchanged')
-w.export_csv('/tmp/tr_bc.csv'); chk(open('/tmp/tr_bc.csv').read() == csv0, 'exported CSV identical')
+w.export_csv(os.path.join(TMP, 'tr_bc.csv')); chk(open(os.path.join(TMP, 'tr_bc.csv')).read() == csv0, 'exported CSV identical')
 w.goto(81); w.goto(80); app.processEvents()
 chk(np.allclose(w.img1.levels, (mid - wd / 2, mid + wd / 2)), 'kept while stepping through frames')
 w.s_contrast.setValue(-100); lv = w.img1.levels; chk(np.isclose(lv[1] - lv[0], 4 * (hi - lo)), 'contrast -100: 4 x the range (flatter)')
@@ -130,9 +161,9 @@ for f in ('colour_fadein.mp4', 'colour_fadein.tif'):
         chk(w.is_rgb and img.ndim == 3 and abs(float(img[..., 0].mean()) - float(img[..., 2].mean())) > 100,
             '%s: black, then grey first frames, colour after: opens in colour' % f)
 w.load_file('/nonexistent.avi'); chk(w.loaded, 'missing file: message, the open recording stays')
-with open('/tmp/bad.avi', 'wb') as fh: fh.write(b'nonsense' * 100)
+with open(os.path.join(TMP, 'bad.avi'), 'wb') as fh: fh.write(b'nonsense' * 100)
 n_before, f_before = w.N, w.file
-chk(not w.load_file('/tmp/bad.avi') and w.N == n_before and w.file == f_before, 'unreadable file: message, the open recording stays')
+chk(not w.load_file(os.path.join(TMP, 'bad.avi')) and w.N == n_before and w.file == f_before, 'unreadable file: message, the open recording stays')
 
 # =============================================================================
 # recordings read from disk (decoded as shown): frames, traces, dF/F, ROIs, dragging, sound
@@ -194,8 +225,23 @@ blk = lambda a: a[:a.shape[0] // st_ * st_, :a.shape[1] // st_ * st_].reshape(a.
 d_mem = (blk(sio.lum(mem.frame(150)).astype(np.float64)) - blk(F0_mem)) / blk(F0_mem) * 100
 chk(w.img2.image.shape == d_mem.shape and np.nanmax(np.abs(w.img2.image - d_mem)) < 1e-3 and w.range_str == 'auto',
     'dF/F image from disk = in memory (%d x %d block means)' % (st_, st_))
-w.set_view('original'); w.cb_sound.setChecked(False)
-chk(w.export_csv('/tmp/tr_disk.csv') and len(open('/tmp/tr_disk.csv').read().splitlines()) == 3 + 400, 'export from disk')
+w.set_view('dynamic'); w.goto(150); app.processEvents()
+t0 = time.perf_counter()
+while w.preview and time.perf_counter() - t0 < 10: app.processEvents(); time.sleep(0.002)
+st_d = w._shown[1]
+blk_d = lambda a: a[:a.shape[0] // st_d * st_d, :a.shape[1] // st_d * st_d].reshape(a.shape[0] // st_d, st_d, a.shape[1] // st_d, st_d).mean((1, 3))
+tmean_hd = mem.data.astype(np.float64).mean(0)
+dyn_mem = blk_d(sio.lum(mem.frame(150)).astype(np.float64)) - blk_d(tmean_hd)
+chk(w.tmean is not None and w.img2.image.shape == dyn_mem.shape and np.nanmax(np.abs(w.img2.image - dyn_mem)) < 1e-2,
+    'dynamic image from disk = in memory (%d x %d block means)' % (st_d, st_d))
+w.set_movmean(5); w.goto(150); app.processEvents()
+t0 = time.perf_counter()
+while w.preview and time.perf_counter() - t0 < 10: app.processEvents(); time.sleep(0.002)
+dyn_mem5 = np.mean([blk_d(sio.lum(mem.frame(tau)).astype(np.float64)) for tau in range(148, 153)], axis=0) - blk_d(tmean_hd)
+chk(w.img2.image.shape == dyn_mem5.shape and np.nanmax(np.abs(w.img2.image - dyn_mem5)) < 1e-2,
+    'dynamic movmean=5 from disk = in memory')
+w.set_movmean(1); w.set_view('original'); w.cb_sound.setChecked(False)
+chk(w.export_csv(os.path.join(TMP, 'tr_disk.csv')) and len(open(os.path.join(TMP, 'tr_disk.csv')).read().splitlines()) == 3 + 400, 'export from disk')
 w.goto(0); t0 = time.perf_counter(); w.play(30)
 while w.b_play.isChecked() and time.perf_counter() - t0 < 10: app.processEvents(); time.sleep(0.001)
 w.cb_sound.setChecked(False)
@@ -466,9 +512,10 @@ w.load_file(HD, mode='disk'); w.wait_traces(); w.goto(20)
 for code, frame_word in (('zh_CN', '帧'), ('zh_TW', '格')):
     w.set_language(code)
     ok = (w.title.text().startswith('第') and frame_word in w.title.text() and frame_word in w.info.text()
-          and w.b_load.text().strip() in ('打开', '開啟') and w.c_view.buttons[1].text().startswith(('相对', '相對')))
+          and w.b_load.text().strip() in ('打开', '開啟') and w.c_view.buttons[1].text().startswith(('相对', '相對'))
+          and w.c_view.buttons[2].text() in ('动态', '動態'))
     chk(ok, '%s: %s | %s' % (code, w.title.text(), w.info.text().strip()[:60]))
-    w.save_view('/tmp/lang_%s.png' % code)
+    w.save_view(os.path.join(TMP, 'lang_%s.png' % code))
 w.set_language('en'); chk(w.title.text().startswith('frame') and w.b_load.text().strip() == 'Open', 'back to English')
 w.close()
 print('\n%d failure(s)' % nf)

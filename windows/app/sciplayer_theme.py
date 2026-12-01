@@ -99,6 +99,8 @@ def _path(name):
         p.moveTo(3.5, 12); p.lineTo(20.5, 12); p.moveTo(5, 7.5); p.lineTo(19, 7.5); p.moveTo(5, 16.5); p.lineTo(19, 16.5)
     elif name == 'arrow':
         p.moveTo(6, 9.5); p.lineTo(12, 15); p.lineTo(18, 9.5)
+    elif name == 'arrow_up':
+        p.moveTo(6, 14.5); p.lineTo(12, 9); p.lineTo(18, 14.5)
     elif name == 'grip':
         p.moveTo(2, 12); p.lineTo(22, 12)
     return p, fill
@@ -155,6 +157,7 @@ def _asset(name, color, size=12):
 
 def style_sheet(t):
     arrow = _asset('arrow', t['muted'])
+    arrow_up = _asset('arrow_up', t['muted'])
     grip = _asset('grip', t['muted'], 24)
     return '''
 * {{ font-size: 10pt; }}
@@ -184,6 +187,17 @@ QLineEdit {{ background: {field}; border: 1px solid {border}; border-radius: 7px
 QLineEdit:hover {{ border-color: {muted}; }}
 QLineEdit:focus {{ border: 1px solid {accent}; }}
 QLineEdit:disabled {{ color: {disabled}; border-color: {field}; }}
+
+QSpinBox {{ background: {field}; border: 1px solid {border}; border-radius: 7px; padding: 3px 22px 3px 8px;
+    selection-background-color: {accent}; selection-color: #ffffff; }}
+QSpinBox:hover {{ border-color: {muted}; }}
+QSpinBox:focus {{ border: 1px solid {accent}; }}
+QSpinBox:disabled {{ color: {disabled}; border-color: {field}; }}
+QSpinBox::up-button {{ subcontrol-origin: border; subcontrol-position: top right; width: 20px; border: none; border-top-right-radius: 6px; }}
+QSpinBox::down-button {{ subcontrol-origin: border; subcontrol-position: bottom right; width: 20px; border: none; border-bottom-right-radius: 6px; }}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background: {hover}; }}
+QSpinBox::up-arrow {{ image: url({arrow_up}); width: 9px; height: 9px; }}
+QSpinBox::down-arrow {{ image: url({arrow}); width: 9px; height: 9px; }}
 
 QComboBox {{ background: {field}; border: 1px solid {border}; border-radius: 7px; padding: 4px 26px 4px 9px; }}
 QComboBox:hover {{ border-color: {muted}; }}
@@ -229,4 +243,4 @@ QMenu::item:selected {{ background: {accent_soft}; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; }}
 QScrollBar::handle:vertical {{ background: {border}; border-radius: 4px; min-height: 24px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0px; width: 0px; }}
-'''.format(arrow=arrow, grip=grip, **t)
+'''.format(arrow=arrow, arrow_up=arrow_up, grip=grip, **t)
