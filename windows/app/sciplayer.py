@@ -29,7 +29,7 @@ import time
 import traceback
 
 APP_NAME = 'SciPlayer'
-APP_VERSION = '2.2.0'
+APP_VERSION = '2.2.1'
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -3022,6 +3022,18 @@ def icon_path(png=False):
     return None
 
 
+def _prewarm_media():
+    """pre-import FFmpeg (PyAV) and Pillow in a background thread once the window is visible, so opening
+    the first video does not stall waiting for ~130 DLLs to load and be scanned by antivirus"""
+    def run():
+        try:
+            import av  # noqa: F401
+            from PIL import Image  # noqa: F401
+        except Exception:
+            pass
+    threading.Thread(target=run, daemon=True).start()
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     sys.excepthook = _excepthook
@@ -3054,6 +3066,8 @@ def main(argv=None):
     files = [a for a in argv if not a.startswith('-')]
     if files:
         QtCore.QTimer.singleShot(50, lambda: w.load_file(os.path.abspath(files[0])))
+    else:
+        QtCore.QTimer.singleShot(150, _prewarm_media)
     return app.exec()
 
 

@@ -1,4 +1,4 @@
-# SciPlayer 2.2.0
+# SciPlayer 2.2.1
 
 A video player for scientific recordings, in MATLAB. Open a recording, scrub
 and play it like any video, and, when you want, see the relative change of

@@ -99,9 +99,9 @@ SciPlayer 正是为这种“细看”而设计的。
 
 | | |
 |---|---|
-| [**SciPlayer Windows 安装版**](windows/)（2.2.0） | 自带运行环境的 Windows 11（64 位）安装程序（`SciPlayer-2.2.0-Setup-x64.exe`），带开始菜单快捷方式与文件关联，无需 Python 或 MATLAB。见[说明文档](windows/README.md)。 |
-| [**SciPlayer Windows 便携版 ZIP**](windows/)（2.2.0） | 免安装压缩包（`SciPlayer-2.2.0-Portable-x64.zip`），解压即用：双击 `SciPlayer.exe` 或 `Start SciPlayer.bat`（适合避免杀毒软件误拦截安装程序）。 |
-| [**SciPlayer MATLAB 版**](sciplayer.m)（2.2.0） | 单个文件，仅需基础 MATLAB，可在你自己的代码中调用。见 [README_MATLAB.md](README_MATLAB.md)。 |
+| [**SciPlayer Windows 安装版**](windows/)（2.2.1） | 自带运行环境的 Windows 11（64 位）安装程序（`SciPlayer-2.2.1-Setup-x64.exe`），带开始菜单快捷方式与文件关联，无需 Python 或 MATLAB。见[说明文档](windows/README.md)。 |
+| [**SciPlayer Windows 便携版 ZIP**](windows/)（2.2.1） | 免安装压缩包（`SciPlayer-2.2.1-Portable-x64.zip`），解压即用：双击 `SciPlayer.exe` 或 `Start SciPlayer.bat`（适合避免杀毒软件误拦截安装程序）。 |
+| [**SciPlayer MATLAB 版**](sciplayer.m)（2.2.1） | 单个文件，仅需基础 MATLAB，可在你自己的代码中调用。见 [README_MATLAB.md](README_MATLAB.md)。 |
 
 ## 常见问题
 

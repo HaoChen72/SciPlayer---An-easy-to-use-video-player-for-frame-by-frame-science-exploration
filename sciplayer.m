@@ -57,7 +57,7 @@ function varargout = sciplayer(varargin)
 %   Base MATLAB only (no toolbox). Runs under Octave as well (video files
 %   need Octave's video package there).
 %
-%   SciPlayer 2.2.0
+%   SciPlayer 2.2.1
 
 if nargin >= 2 && local_is_fig(varargin{1}) && ischar(varargin{2})
     out = local_command(varargin{1}, lower(varargin{2}), varargin(3:end));
