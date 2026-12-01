@@ -63,11 +63,10 @@ Anyone who needs to see **exactly when and where** something happens in a video:
 
 ## Get started in a minute
 
-1. Download **`SciPlayer-<version>-Setup-x64.exe`** from
+1. Download either the **Windows Installer** (`SciPlayer-<version>-Setup-x64.exe`) or the **Portable ZIP** (`SciPlayer-<version>-Portable-x64.zip`) from
    [the latest release](https://github.com/HaoChen72/SciPlayer---An-easy-to-use-video-player-for-frame-by-frame-science-exploration/releases/latest).
-2. Run it. It needs nothing else (no Python, no MATLAB) and no administrator rights if you choose
-   *Install just for me*. *(The installer is not code-signed yet, so Windows may show "Windows protected
-   your PC": click **More info**, then **Run anyway**.)*
+2. **Installer:** Run it (no Python, no MATLAB, no admin rights needed if you choose *Install just for me*). *(Not code-signed yet, so Windows SmartScreen may show "Windows protected your PC": click **More info**, then **Run anyway**.)*  
+   **Portable ZIP:** Extract anywhere and double-click `SciPlayer.exe` (or `Start SciPlayer.bat` if antivirus software interferes) — no installation required.
 3. Double-click a video, or drop it on the window. Drag the slider. That's it.
 
 ## Features
@@ -120,12 +119,13 @@ split between video and traces, and file associations so a double-click opens yo
 | Cancel drawing a region | Esc or right-click |
 | Brightness / contrast back to 0 | Double-click its slider |
 
-## Two editions
+## Three versions
 
 | | |
 |---|---|
-| [**SciPlayer for Windows**](windows/) (2.1.0) | The installable app described here. Python source (PySide6, pyqtgraph, PyAV/FFmpeg), built into a self-contained installer. The [Windows README](windows/README.md) explains how it works and how to build it. |
-| [**SciPlayer for MATLAB**](sciplayer.m) (2.1.0) | One file, base MATLAB only, scriptable from your own code. See [README_MATLAB.md](README_MATLAB.md). |
+| [**SciPlayer for Windows — Installer**](windows/) (2.2.0) | Self-contained Windows 11 (64-bit) installer (`SciPlayer-2.2.0-Setup-x64.exe`) with Start menu entry and file associations. Needs no Python or MATLAB. See the [Windows README](windows/README.md). |
+| [**SciPlayer for Windows — Portable ZIP**](windows/) (2.2.0) | No-install ZIP archive (`SciPlayer-2.2.0-Portable-x64.zip`): extract anywhere and run `SciPlayer.exe` (or `Start SciPlayer.bat` if antivirus software blocks/deletes unsigned `.exe` launchers). |
+| [**SciPlayer for MATLAB**](sciplayer.m) (2.2.0) | One file, base MATLAB only, scriptable from your own code. See [README_MATLAB.md](README_MATLAB.md). |
 
 ## FAQ
 

@@ -148,11 +148,17 @@ _TMP = None
 
 
 def _asset(name, color, size=12):
-    """a small icon written as a PNG (style sheets take images only from files)"""
+    """a small icon written as a PNG (cached across starts so startup writes nothing)"""
     global _TMP
     if _TMP is None:
-        _TMP = tempfile.mkdtemp(prefix='sciplayer_')
-    path = os.path.join(_TMP, '%s_%s.png' % (name, color.strip('#')))
+        try:
+            base = os.environ.get('LOCALAPPDATA') or tempfile.gettempdir()
+            d = os.path.join(base, 'SciPlayer', 'theme_cache')
+            os.makedirs(d, exist_ok=True)
+            _TMP = d
+        except OSError:
+            _TMP = tempfile.mkdtemp(prefix='sciplayer_')
+    path = os.path.join(_TMP, '%s_%s_%d.png' % (name, color.strip('#'), size))
     if not os.path.exists(path):
         pixmap(name, color, size, stroke=2.0).save(path)
     return path.replace('\\', '/')

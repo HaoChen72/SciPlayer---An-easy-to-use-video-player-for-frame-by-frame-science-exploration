@@ -566,7 +566,7 @@ class VideoSource(Source):
                 if small is None:
                     return k, f
                 sm = fr.reformat(width=small[0], height=small[1], format='gray' if self.cs == 1 else 'rgb24',
-                                 interpolation='AREA').to_ndarray()
+                                 interpolation='FAST_BILINEAR').to_ndarray()
                 return k, f, sm
             intra = (skip is not None and not self.provisional and self.seekable and len(self.keyframes) == self.N)
             if intra:                              # one packet, one frame: skip the packet itself
@@ -891,7 +891,21 @@ def scan(src, masks=(), want_mean=True, want_samples=True, progress=None, stop=N
     idxs = [np.flatnonzero(m.ravel()) for m in masks]
     N = src.N
     mean = np.full(N, np.nan) if want_mean else None
-    tmean_sum = np.zeros((src.H, src.W), np.float64) if want_tmean else None
+    tmean_mode = None
+    tmean_sum = None
+    if want_tmean:
+        if not src.is_rgb and src.dtype == np.uint8 and N < 16000000:
+            tmean_mode = 'int_grey'
+            tmean_sum = np.zeros((src.H, src.W), np.uint32)
+        elif not src.is_rgb and src.dtype == np.uint16:
+            tmean_mode = 'int_grey'
+            tmean_sum = np.zeros((src.H, src.W), np.uint32 if N < 65000 else np.uint64)
+        elif src.is_rgb and src.dtype == np.uint8 and N < 16000000:
+            tmean_mode = 'int_rgb'
+            tmean_sum = np.zeros((src.H, src.W, 3), np.uint32)
+        else:
+            tmean_mode = 'float'
+            tmean_sum = np.zeros((src.H, src.W), np.float64)
     rois = [np.full(N, np.nan) for _ in masks]
     done = np.zeros(N, bool)
     if side is not None:
@@ -901,16 +915,39 @@ def scan(src, masks=(), want_mean=True, want_samples=True, progress=None, stop=N
     want = sample_indices(N) if want_samples else set()
     pts = [] if isinstance(src, VideoSource) else None
     kw = {'pts_out': pts} if pts is not None else {}
+    from concurrent.futures import ThreadPoolExecutor
     pool, pending = None, collections.deque()
     use_proxy = proxy is not None and isinstance(src, VideoSource) and not proxy.complete
     if use_proxy:
         kw['small'] = (proxy.pw, proxy.ph)
-        from concurrent.futures import ThreadPoolExecutor
-        pool = ThreadPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 2) - 1)))
+        n_workers = max(2, min(8, (os.cpu_count() or 4) // 2))
+        pool = ThreadPoolExecutor(max_workers=n_workers)
+    # Dedicated worker thread overlaps per-frame mean/ROI/tmean math with decoding & JPEG encoding
+    need_stats = want_mean or want_tmean or bool(idxs) or bool(want)
+    stat_pool = ThreadPoolExecutor(max_workers=1) if need_stats else None
+    stat_pending = collections.deque()
     state = dict(cap=N, n_seen=0, n_done=0, mean=mean, rois=rois, done=done)
+
+    def _stats_work(k, f, mean_arr, rois_arr):
+        rgb = src.is_rgb
+        if mean_arr is not None:
+            mean_arr[k] = fast_mean(f, rgb)
+        if tmean_sum is not None:
+            if tmean_mode in ('int_grey', 'int_rgb'):
+                np.add(tmean_sum, f, out=tmean_sum)
+            else:
+                tmean_sum[:] += sio.lum(f)
+        if idxs:
+            flat = f.reshape(-1, 3) if rgb else f.ravel()
+            for r, ix in zip(rois_arr, idxs):
+                r[k] = fast_mean(flat[ix], rgb)
+        if k in want:
+            samples[k] = sio.lum(f[::st, ::st]).copy()
 
     def process(k, f, sm=None):
         if k >= state['cap']:                    # more frames than the index said: grow
+            while stat_pending:
+                stat_pending.popleft().result()
             grow = max(16, N // 10)
             state['cap'] += grow
             if state['mean'] is not None:
@@ -927,16 +964,10 @@ def scan(src, masks=(), want_mean=True, want_samples=True, progress=None, stop=N
             pending.append(pool.submit(proxy.put, k, sm) if sm is not None else pool.submit(proxy.put_full, k, f))
             while len(pending) > 32:
                 pending.popleft().result()
-        rgb = src.is_rgb
-        flat = f.reshape(-1, 3) if rgb else f.ravel()
-        if state['mean'] is not None:
-            state['mean'][k] = fast_mean(f, rgb)
-        if tmean_sum is not None:
-            tmean_sum[:] += sio.lum(f)
-        for r, ix in zip(state['rois'], idxs):
-            r[k] = fast_mean(flat[ix], rgb)
-        if k in want:
-            samples[k] = sio.lum(f[::st, ::st]).copy()
+        if stat_pool is not None:
+            stat_pending.append(stat_pool.submit(_stats_work, k, f, state['mean'], state['rois']))
+            while len(stat_pending) > 8:
+                stat_pending.popleft().result()
         state['done'][k] = True
         state['n_done'] += 1
         state['n_seen'] = max(state['n_seen'], k + 1)
@@ -952,27 +983,40 @@ def scan(src, masks=(), want_mean=True, want_samples=True, progress=None, stop=N
     skip = (lambda k: 0 <= k < len(state['done']) and bool(state['done'][k]))
     if isinstance(src, VideoSource):
         kw['skip'] = skip
-    for item in src.iter_frames(stop=stop, **kw):
-        drain()
-        while pause is not None and pause.is_set() and not (stop is not None and stop.is_set()):
+    try:
+        for item in src.iter_frames(stop=stop, **kw):
             drain()
-            time.sleep(0.01)
-        k, f = item[0], item[1]
-        if skip(k):
-            state['n_seen'] = max(state['n_seen'], k + 1)
-            continue
-        process(k, f, item[2] if len(item) > 2 else None)
-    drain()
-    if pool is not None:
-        for fu in pending:
-            fu.result()
-        pool.shutdown()
+            while pause is not None and pause.is_set() and not (stop is not None and stop.is_set()):
+                drain()
+                time.sleep(0.01)
+            k, f = item[0], item[1]
+            if skip(k):
+                state['n_seen'] = max(state['n_seen'], k + 1)
+                continue
+            process(k, f, item[2] if len(item) > 2 else None)
+        drain()
+    finally:
+        if stat_pool is not None:
+            for fu in stat_pending:
+                fu.result()
+            stat_pool.shutdown()
+        if pool is not None:
+            for fu in pending:
+                fu.result()
+            pool.shutdown()
     if stop is not None and stop.is_set():
         return None
     if side is not None:
         side.done = None
     n_seen = max(state['n_seen'], len(pts) if pts else 0)
     mean = state['mean'][:n_seen] if state['mean'] is not None else None
-    tmean = (tmean_sum / max(1, state['n_done'])).astype(np.float32) if (tmean_sum is not None and state['n_done'] > 0) else None
+    tmean = None
+    if tmean_sum is not None and state['n_done'] > 0:
+        inv = 1.0 / float(state['n_done'])
+        if tmean_mode == 'int_rgb':
+            tmean = ((0.299 * inv) * tmean_sum[..., 0] + (0.587 * inv) * tmean_sum[..., 1] +
+                     (0.114 * inv) * tmean_sum[..., 2]).astype(np.float32)
+        else:
+            tmean = (tmean_sum.astype(np.float64) * inv).astype(np.float32)
     rois = [r[:n_seen] for r in state['rois']]
     return dict(mean=mean, tmean=tmean, rois=rois, samples=samples, stride=st, n=n_seen, pts=pts)

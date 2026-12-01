@@ -29,7 +29,7 @@ import time
 import traceback
 
 APP_NAME = 'SciPlayer'
-APP_VERSION = '2.1.0'
+APP_VERSION = '2.2.0'
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -372,11 +372,13 @@ class Refiner(QtCore.QObject):
         self.cv = threading.Condition()
         self.want = None                             # (generation, src, k)
         self.gen = 0
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
+        self.thread = None                           # started lazily on first request
 
     def request(self, src, k):
         with self.cv:
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._run, daemon=True)
+                self.thread.start()
             self.gen += 1
             self.want = (self.gen, src, k)
             self.cv.notify()
@@ -421,8 +423,7 @@ class Ahead:
         self.read_q = collections.deque()            # (gen, k, frame) read, not yet ready to draw
         self.ready = {}                              # k -> (frame, drawable)
         self.read_s, self.draw_s = 0.03, 0.01        # time to read / prepare one (running means)
-        for fn in (self._reader, self._drawer):
-            threading.Thread(target=fn, daemon=True).start()
+        self._started = False                        # threads started lazily on first play
 
     @property
     def key(self):
@@ -431,6 +432,10 @@ class Ahead:
 
     def start(self, key, get, drawable, due, k_from, N):
         with self.cv:
+            if not self._started:
+                self._started = True
+                for fn in (self._reader, self._drawer):
+                    threading.Thread(target=fn, daemon=True).start()
             self.gen += 1
             self.plan = (key, get, drawable, due, N)
             self.next_k = k_from

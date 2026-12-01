@@ -1,8 +1,9 @@
-# SciPlayer for Windows 2.1.0
+# SciPlayer for Windows 2.2.0
 
 The Windows 11 (64-bit) edition of SciPlayer: the same window and behaviour as
-`sciplayer.m` 2.1.0, as an installable program that needs nothing else on the
-computer (no MATLAB, no Python). It ships its own Python 3.12, Qt 6 and FFmpeg.
+`sciplayer.m` 2.2.0, available as both an installable setup program and a
+no-install portable ZIP archive. Neither needs anything else on the computer
+(no MATLAB, no Python); both ship their own Python 3.12, Qt 6 and FFmpeg.
 
 ## Look and languages
 
@@ -26,10 +27,10 @@ computer (no MATLAB, no Python). It ships its own Python 3.12, Qt 6 and FFmpeg.
 * CSV exports keep English column names, so scripts that read them do not
   depend on the language.
 
-## Install
+## Install or run portable
 
-Run `dist\SciPlayer-2.1.0-Setup-x64.exe`. It installs over an earlier version; there is no need to
-uninstall that first.
+* **Installer:** Run `dist\SciPlayer-2.2.0-Setup-x64.exe`. It installs over an earlier version; there is no need to uninstall that first.
+* **Portable ZIP:** Extract `dist\SciPlayer-2.2.0-Portable-x64.zip` anywhere and double-click `SciPlayer.exe` (or `Start SciPlayer.bat` if antivirus software interferes with the `.exe` launcher). No installation or administrator rights are needed.
 
 * The installer first asks for its language, every time it runs, with the
   last choice preselected.

@@ -187,9 +187,6 @@ LangString T_APPLANG ${LANG_TRADCHINESE} "zh_TW"
 ; ---- install ----------------------------------------------------------------------------------
 Section "$(T_SEC_MAIN)" sec_main
   SectionIn RO
-  ; a running SciPlayer would keep its files locked
-  nsExec::Exec 'taskkill /im SciPlayer.exe /f'
-  Pop $0
   ; a previous version: its files go first (the runtime may have changed)
   RMDir /r "$INSTDIR\runtime"
   RMDir /r "$INSTDIR\app"
@@ -282,8 +279,6 @@ FunctionEnd
 
 ; ---- uninstall ---------------------------------------------------------------------------------
 Section "Uninstall"
-  nsExec::Exec 'taskkill /im SciPlayer.exe /f'
-  Pop $0
   !insertmacro for_each_format unregister_format
   DeleteRegKey SHCTX "Software\Classes\${PROGID}"
   DeleteRegKey SHCTX "Software\Classes\Applications\SciPlayer.exe"

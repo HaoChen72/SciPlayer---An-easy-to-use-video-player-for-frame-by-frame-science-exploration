@@ -622,8 +622,28 @@ def movmean_1d(y, w):
 def temporal_mean(data, is_rgb, progress=None):
     """per-pixel temporal mean of luminance across all frames of an in-memory recording (float32)"""
     n, H, W = data.shape[0], data.shape[1], data.shape[2]
-    acc = np.zeros((H, W), np.float64)
     bs = max(1, min(64, int(5e7 // max(1, H * W))))
+    int_fast = data.dtype in (np.uint8, np.uint16)
+    if int_fast and not is_rgb:
+        acc_dt = np.uint32 if (data.dtype == np.uint8 and n < 16000000) else np.uint64
+        acc = np.zeros((H, W), acc_dt)
+        for k0 in range(0, n, bs):
+            blk = data[k0:k0 + bs]
+            acc += blk.sum(axis=0, dtype=acc_dt)
+            if progress is not None:
+                progress(min(1.0, (k0 + blk.shape[0]) / max(1, n)))
+        return (acc.astype(np.float64) / max(1, n)).astype(np.float32)
+    if int_fast and is_rgb:
+        acc_dt = np.uint32 if (data.dtype == np.uint8 and n < 16000000) else np.uint64
+        acc = np.zeros((H, W, 3), acc_dt)
+        for k0 in range(0, n, bs):
+            blk = data[k0:k0 + bs]
+            acc += blk.sum(axis=0, dtype=acc_dt)
+            if progress is not None:
+                progress(min(1.0, (k0 + blk.shape[0]) / max(1, n)))
+        inv = 1.0 / max(1, n)
+        return ((0.299 * inv) * acc[..., 0] + (0.587 * inv) * acc[..., 1] + (0.114 * inv) * acc[..., 2]).astype(np.float32)
+    acc = np.zeros((H, W), np.float64)
     for k0 in range(0, n, bs):
         blk = data[k0:k0 + bs]
         if is_rgb:

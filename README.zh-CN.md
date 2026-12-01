@@ -57,8 +57,9 @@ SciPlayer 正是为这种“细看”而设计的。
 
 ## 一分钟上手
 
-1. 从[最新版本](https://github.com/HaoChen72/SciPlayer---An-easy-to-use-video-player-for-frame-by-frame-science-exploration/releases/latest)下载 **`SciPlayer-<版本>-Setup-x64.exe`**。
-2. 运行安装程序。无需安装任何其他软件（不需要 Python，也不需要 MATLAB）；选择“只为我自己安装”时无需管理员权限。*（安装程序暂未进行代码签名，Windows 可能提示“Windows 已保护你的电脑”：点击**更多信息**，再点击**仍要运行**。）*
+1. 从[最新版本](https://github.com/HaoChen72/SciPlayer---An-easy-to-use-video-player-for-frame-by-frame-science-exploration/releases/latest)下载 **Windows 安装版**（`SciPlayer-<版本>-Setup-x64.exe`）或 **免安装便携版 ZIP**（`SciPlayer-<版本>-Portable-x64.zip`）。
+2. **安装版：** 运行安装程序（无需 Python 或 MATLAB；选择“只为我自己安装”时无需管理员权限；如遇 Windows SmartScreen 提示，点击**更多信息** → **仍要运行**）。  
+   **便携版 ZIP：** 解压到任意文件夹，双击 `SciPlayer.exe` 即可运行（如果杀毒软件误报或删除了 `.exe`，可直接双击 `Start SciPlayer.bat` 启动）。
 3. 双击视频文件，或把它拖到窗口中，然后拖动进度条。就这么简单。
 
 ## 功能
@@ -94,12 +95,13 @@ SciPlayer 正是为这种“细看”而设计的。
 | 取消绘制区域 | Esc 或右键 |
 | 亮度 / 对比度恢复为 0 | 双击其滑块 |
 
-## 两个版本
+## 三个版本
 
 | | |
 |---|---|
-| [**SciPlayer for Windows**](windows/)（2.1.0） | 本页介绍的可安装应用。Python 源代码（PySide6、pyqtgraph、PyAV/FFmpeg），打包为自带运行环境的安装程序。其[说明文档](windows/README.md)介绍工作原理与构建方法。 |
-| [**SciPlayer for MATLAB**](sciplayer.m)（2.1.0） | 单个文件，仅需基础 MATLAB，可在你自己的代码中调用。见 [README_MATLAB.md](README_MATLAB.md)。 |
+| [**SciPlayer Windows 安装版**](windows/)（2.2.0） | 自带运行环境的 Windows 11（64 位）安装程序（`SciPlayer-2.2.0-Setup-x64.exe`），带开始菜单快捷方式与文件关联，无需 Python 或 MATLAB。见[说明文档](windows/README.md)。 |
+| [**SciPlayer Windows 便携版 ZIP**](windows/)（2.2.0） | 免安装压缩包（`SciPlayer-2.2.0-Portable-x64.zip`），解压即用：双击 `SciPlayer.exe` 或 `Start SciPlayer.bat`（适合避免杀毒软件误拦截安装程序）。 |
+| [**SciPlayer MATLAB 版**](sciplayer.m)（2.2.0） | 单个文件，仅需基础 MATLAB，可在你自己的代码中调用。见 [README_MATLAB.md](README_MATLAB.md)。 |
 
 ## 常见问题
 
