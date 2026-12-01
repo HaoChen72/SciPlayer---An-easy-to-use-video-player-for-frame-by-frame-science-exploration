@@ -80,6 +80,9 @@ def _path(name):
     elif name == 'save':
         p.addRoundedRect(QRectF(3.5, 7, 17, 12), 2.5, 2.5); p.moveTo(9, 7); p.lineTo(10.2, 4.8); p.lineTo(13.8, 4.8); p.lineTo(15, 7)
         p.addEllipse(QPointF(12, 13), 3.2, 3.2)
+    elif name == 'video':
+        p.addRoundedRect(QRectF(3.5, 6.5, 12.5, 11), 2.2, 2.2)
+        p.moveTo(16, 10); p.lineTo(20.5, 7.5); p.lineTo(20.5, 16.5); p.lineTo(16, 14); p.closeSubpath()
     elif name == 'moon':
         a = QtGui.QPainterPath(); a.addEllipse(QPointF(12, 12), 7.5, 7.5)
         b = QtGui.QPainterPath(); b.addEllipse(QPointF(15.5, 8.5), 6.5, 6.5)
@@ -175,6 +178,9 @@ QPushButton:pressed, QToolButton:pressed {{ background: {pressed}; }}
 QPushButton:disabled, QToolButton:disabled {{ color: {disabled}; }}
 QToolButton:checked {{ color: {accent}; }}
 QToolButton#icon {{ padding: 5px; }}
+QToolButton#export_menu {{ padding: 5px 22px 5px 10px; }}
+QToolButton#export_menu::menu-indicator {{ image: url({arrow}); width: 10px; height: 10px;
+    subcontrol-origin: padding; subcontrol-position: right center; right: 6px; }}
 QPushButton#primary {{ background: {accent}; color: #ffffff; font-weight: 600; padding: 6px 14px; }}
 QPushButton#primary:hover {{ background: {accent_hover}; }}
 QPushButton#play {{ background: {accent}; border-radius: 18px; padding: 0px;

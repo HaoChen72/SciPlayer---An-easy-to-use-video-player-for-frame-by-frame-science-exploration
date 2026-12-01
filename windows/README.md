@@ -1,7 +1,7 @@
-# SciPlayer for Windows 2.0.0
+# SciPlayer for Windows 2.1.0
 
 The Windows 11 (64-bit) edition of SciPlayer: the same window and behaviour as
-`sciplayer.m` 2.0.0, as an installable program that needs nothing else on the
+`sciplayer.m` 2.1.0, as an installable program that needs nothing else on the
 computer (no MATLAB, no Python). It ships its own Python 3.12, Qt 6 and FFmpeg.
 
 ## Look and languages
@@ -28,7 +28,7 @@ computer (no MATLAB, no Python). It ships its own Python 3.12, Qt 6 and FFmpeg.
 
 ## Install
 
-Run `dist\SciPlayer-2.0.0-Setup-x64.exe`. It installs over an earlier version; there is no need to
+Run `dist\SciPlayer-2.1.0-Setup-x64.exe`. It installs over an earlier version; there is no need to
 uninstall that first.
 
 * The installer first asks for its language, every time it runs, with the
@@ -78,7 +78,12 @@ As in MATLAB:
   live to both the dynamic image and the traces below.
 * ROIs: for a rectangle, drag from corner to corner. For a freehand ROI, trace
   the outline and release to close it. Esc or a right-click cancels.
-* Export traces (CSV) and Save view (PNG) work as in MATLAB.
+* **Export dropdown menu** (top bar): export **Traces (CSV)**, **Current view
+  (PNG)**, or **Processed video (AVI / MP4)** — saves any video processed by
+  SciPlayer (Original with current brightness/contrast, Relative change dF/F,
+  Dynamic with temporal mean subtraction and moving average, or side-by-side)
+  to MP4 (H.264 / MPEG-4), Motion JPEG AVI, Uncompressed AVI, or Lossless FFV1
+  AVI, with selectable frame range and frame rate.
 * The edge between the frame and the transport row / traces can be dragged up
   or down. Its position is remembered for the next start.
 * **Zoom**: Ctrl + mouse wheel zooms in and out at the point under the mouse,

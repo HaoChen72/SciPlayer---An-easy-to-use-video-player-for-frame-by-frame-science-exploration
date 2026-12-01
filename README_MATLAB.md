@@ -1,4 +1,4 @@
-# SciPlayer 2.0.0
+# SciPlayer 2.1.0
 
 A video player for scientific recordings, in MATLAB. Open a recording, scrub
 and play it like any video, and, when you want, see the relative change of
@@ -105,6 +105,13 @@ response and a moving blob, and checks 16 things: what is read, the traces
 against the truth, the relative-change image, ROIs, the export, playback,
 grey-as-RGB video, colour video and the size check. (`sciplayer_selftest.m` is
 not part of this repository yet.)
+
+## Version 2.1.0 (2026-12-01)
+
+Unified **Export** dropdown menu containing **Traces (CSV)**, **Current view
+(PNG)**, and **Processed video (AVI / MP4)** — exports any processed video
+(Original, Relative change dF/F, Dynamic with current moving average, or
+side-by-side) via `VideoWriter`, plus the `'export_video'` scripting command.
 
 ## Version 2.0.0 (2026-12-01)
 

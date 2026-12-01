@@ -29,7 +29,7 @@ import time
 import traceback
 
 APP_NAME = 'SciPlayer'
-APP_VERSION = '2.0.0'
+APP_VERSION = '2.1.0'
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -640,8 +640,23 @@ class Player(QtWidgets.QMainWindow):
         self._t(self.e_fps, 'setToolTip', "the recording's frame rate: sets the time axis and the playback speed (Play runs in real time); "
                 "empty = frame numbers, playback at 10 frames/s (the video's own rate is filled in when it has one)")
         self.e_fps.editingFinished.connect(lambda: self.set_fps(self.e_fps.text()))
-        self.b_export = tool('export', lambda: self.export_csv(''), 'export all traces as a CSV file', 'Export CSV')
-        self.b_save = tool('save', lambda: self.save_view(''), 'save the window as a PNG image', 'Save PNG')
+        self.b_export = tool('export', None, 'export traces (CSV), current view (PNG), or processed video (AVI / MP4)', 'Export')
+        self.b_export.setObjectName('export_menu')
+        self.b_export.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.m_export = QtWidgets.QMenu(self.b_export)
+        self.a_export_csv = self.m_export.addAction('')
+        self._t(self.a_export_csv, 'setText', 'Traces (CSV)...')
+        self.a_export_csv.triggered.connect(lambda: self.export_csv(''))
+        self.a_export_png = self.m_export.addAction('')
+        self._t(self.a_export_png, 'setText', 'Current view (PNG)...')
+        self.a_export_png.triggered.connect(lambda: self.save_view(''))
+        self.a_export_video = self.m_export.addAction('')
+        self._t(self.a_export_video, 'setText', 'Processed video...')
+        self.a_export_video.triggered.connect(lambda: self.export_video(''))
+        self._icons.append((self.a_export_csv, 'export', False, None))
+        self._icons.append((self.a_export_png, 'save', False, None))
+        self._icons.append((self.a_export_video, 'video', False, None))
+        self.b_export.setMenu(self.m_export)
         self.b_theme = tool('moon', self.toggle_theme, 'dark / light')
         self.b_help = tool('help', self._show_help, 'keyboard and mouse')
         self.b_lang = tool('globe', None, 'Language')
@@ -665,7 +680,7 @@ class Player(QtWidgets.QMainWindow):
         r1.addWidget(self.e_fps)
         r1.addWidget(muted('Hz'))
         r1.addSpacing(10)
-        for b in (self.b_export, self.b_save, self.b_lang, self.b_theme, self.b_help):
+        for b in (self.b_export, self.b_lang, self.b_theme, self.b_help):
             r1.addWidget(b)
         v.addLayout(r1)
 
@@ -1028,7 +1043,7 @@ class Player(QtWidgets.QMainWindow):
         self.l_range.setText(tr('Dynamic range' if self.view == 'dynamic' else 'dF/F range %'))
 
     def _enable(self, on):
-        for w in (self.b_export, self.b_save, self.c_view, self.l_base, self.e_base, self.l_movmean, self.e_movmean,
+        for w in (self.b_export, self.c_view, self.l_base, self.e_base, self.l_movmean, self.e_movmean,
                   self.b_rect, self.b_free, self.b_del,
                   self.b_prev, self.b_next, self.slider, self.e_frame, self.b_play, self.cb_loop, self.e_fps,
                   self.l_range, self.e_range, self.l_cmap, self.c_cmap, self.cb_sound,
@@ -2717,6 +2732,251 @@ class Player(QtWidgets.QMainWindow):
                 return False
         QtWidgets.QApplication.processEvents()
         return self.centralWidget().grab().save(path, 'PNG')
+
+    def _raw_to_rgb8(self, f):
+        """convert one raw frame F to [H x W x 3] uint8 RGB using the current brightness / contrast"""
+        base = (0, 255) if self.is_rgb and f.dtype == np.uint8 else self.clim_raw
+        if self.is_rgb and f.dtype == np.uint8 and not self._look_changed_from_normal():
+            return np.ascontiguousarray(f)
+        lo, hi = self.raw_levels(base)
+        span = max(hi - lo, 1e-12)
+        if self.is_rgb:
+            t = np.clip((f.astype(np.float32) - lo) / span, 0.0, 1.0)
+            return np.rint(t * 255.0).astype(np.uint8)
+        t = np.clip((f.astype(np.float32) - lo) / span, 0.0, 1.0)
+        g8 = np.rint(t * 255.0).astype(np.uint8)
+        return np.repeat(g8[:, :, None], 3, axis=2)
+
+    @staticmethod
+    def _scalar_to_rgb8(d, clim, lut):
+        """map a [H x W] float array D with CLIM=(lo, hi) through a [256 x 3] uint8 LUT"""
+        lo, hi = float(clim[0]), float(clim[1])
+        span = max(hi - lo, 1e-12)
+        bad = ~np.isfinite(d)
+        t = np.clip((np.where(bad, lo, d) - lo) / span, 0.0, 1.0)
+        idx = np.rint(t * 255.0).astype(np.uint8)
+        rgb = lut[idx]
+        if bad.any():
+            rgb = rgb.copy()
+            rgb[bad] = 0
+        return rgb
+
+    def _export_video_dialog(self):
+        """ask which processed video, format, frame range and frame rate to export"""
+        d = QtWidgets.QDialog(self)
+        d.setWindowTitle(tr('Export video'))
+        lay = QtWidgets.QVBoxLayout(d)
+        lay.setSpacing(10)
+        form = QtWidgets.QFormLayout()
+        form.setSpacing(8)
+        # content choices, with the currently viewed processed output first
+        all_opts = {
+            'original': tr('Original (with brightness / contrast)'),
+            'relative': tr('Relative change (dF/F)'),
+            'relative_side': tr('Side-by-side (Original | Relative change)'),
+            'dynamic': tr('Dynamic (mean-sub, movmean=%d)') % self.movmean,
+            'dynamic_side': tr('Side-by-side (Original | Dynamic)'),
+        }
+        if self.view == 'dynamic':
+            order = ['dynamic', 'dynamic_side', 'relative', 'relative_side', 'original']
+        elif self.view == 'relative':
+            order = ['relative', 'relative_side', 'dynamic', 'dynamic_side', 'original']
+        else:
+            order = ['original', 'relative', 'relative_side', 'dynamic', 'dynamic_side']
+        c_content = QtWidgets.QComboBox()
+        for key in order:
+            c_content.addItem(all_opts[key], key)
+        c_fmt = QtWidgets.QComboBox()
+        for key, label, _ in sio.VIDEO_EXPORT_FORMATS:
+            c_fmt.addItem(tr(label), key)
+        rng_row = QtWidgets.QHBoxLayout()
+        s_first = QtWidgets.QSpinBox()
+        s_first.setRange(1, max(1, self.N))
+        s_first.setValue(1)
+        s_last = QtWidgets.QSpinBox()
+        s_last.setRange(1, max(1, self.N))
+        s_last.setValue(max(1, self.N))
+        rng_row.addWidget(s_first)
+        rng_row.addWidget(QtWidgets.QLabel(tr('to')))
+        rng_row.addWidget(s_last)
+        e_fps = QtWidgets.QLineEdit(fmt_g(self.play_rate()))
+        e_fps.setFixedWidth(90)
+        e_fps.setAlignment(Qt.AlignRight)
+        form.addRow(tr('Content'), c_content)
+        form.addRow(tr('Format'), c_fmt)
+        form.addRow(tr('Frames'), rng_row)
+        form.addRow(tr('Frame rate') + ' (Hz)', e_fps)
+        lay.addLayout(form)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        lay.addWidget(bb)
+        if d.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        try:
+            fps = float(e_fps.text())
+            if not (np.isfinite(fps) and fps > 0):
+                fps = self.play_rate()
+        except ValueError:
+            fps = self.play_rate()
+        f0, f1 = sorted((s_first.value(), s_last.value()))
+        return dict(content=c_content.currentData(), fmt=c_fmt.currentData(), first=f0, last=f1, fps=fps)
+
+    def export_video(self, path='', content=None, fmt=None, first=None, last=None, fps=None):
+        """export any processed video (original, relative dF/F, dynamic mean-sub + movmean, or side-by-side)
+        to MP4 or AVI, streaming frame by frame"""
+        if not self.loaded:
+            return False
+        self.stop()
+        if not path:
+            opts = self._export_video_dialog()
+            if opts is None:
+                return False
+            content, fmt, first, last, fps = opts['content'], opts['fmt'], opts['first'], opts['last'], opts['fps']
+            ext_map = {k: ext for k, _, ext in sio.VIDEO_EXPORT_FORMATS}
+            ext = ext_map.get(fmt, '.mp4')
+            base = os.path.splitext(self.file)[0]
+            tag = {'original': 'original', 'relative': 'dff', 'relative_side': 'dff_sidebyside',
+                   'dynamic': 'dynamic_movmean%d' % self.movmean,
+                   'dynamic_side': 'dynamic_movmean%d_sidebyside' % self.movmean}[content]
+            filt = 'MP4 (*.mp4);;All files (*.*)' if ext == '.mp4' else 'AVI (*.avi);;All files (*.*)'
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, tr('Save video'), '%s_%s%s' % (base, tag, ext), filt)
+            if not path:
+                return False
+        else:
+            if content is None:
+                content = self.view if self.view in ('original', 'relative', 'dynamic') else 'original'
+            if fmt is None:
+                fmt = 'mp4' if path.lower().endswith('.mp4') else 'mjpeg'
+            first = 1 if first is None else int(first)
+            last = self.N if last is None else int(last)
+            fps = self.play_rate() if fps is None else float(fps)
+
+        first = max(1, min(self.N, int(first)))
+        last = max(first, min(self.N, int(last)))
+        k0, k1 = first - 1, last - 1
+        need_rel = content in ('relative', 'relative_side')
+        need_dyn = content in ('dynamic', 'dynamic_side')
+        side = content in ('relative_side', 'dynamic_side')
+
+        if need_rel and self.F0 is None:
+            self.set_baseline(self.base_str)
+        if need_dyn and self.tmean is None:
+            if self.src.in_memory:
+                self._compute_tmean()
+            else:
+                prog_tm = QtWidgets.QProgressDialog(tr('The temporal mean is still being computed ...'), None, 0, 0, self)
+                prog_tm.setWindowModality(Qt.WindowModal)
+                prog_tm.setMinimumDuration(0)
+                prog_tm.show()
+                ok = self.wait_traces()
+                prog_tm.close()
+                if not ok or self.tmean is None:
+                    self.msg(tr('The temporal mean is not ready yet; export again in a moment.'))
+                    return False
+
+        sep_w = 4 if side else 0
+        out_w = (2 * self.W + sep_w) if side else self.W
+        out_h = self.H
+        lut = None
+        if need_rel:
+            cm_name = self._view_cmap.get('relative', 'blue-white-red')
+            lut = cmap_lut(cm_name, 256).getLookupTable(0.0, 1.0, 256).astype(np.uint8)[:, :3]
+            clim = self.clim_dff
+        elif need_dyn:
+            cm_name = self._view_cmap.get('dynamic', 'gray')
+            lut = cmap_lut(cm_name, 256).getLookupTable(0.0, 1.0, 256).astype(np.uint8)[:, :3]
+            clim = self.clim_dyn
+
+        total = k1 - k0 + 1
+        prog = None
+        if not os.environ.get('SCIPLAYER_TEST'):
+            prog = QtWidgets.QProgressDialog(tr('Exporting video (%d / %d) ...') % (0, total), tr('Cancel'), 0, total, self)
+            prog.setWindowTitle(APP_NAME)
+            prog.setWindowModality(Qt.WindowModal)
+            prog.setMinimumDuration(200)
+            prog.setAutoReset(False)
+
+        writer = None
+        try:
+            writer = sio.VideoExporter(path, out_w, out_h, fps, fmt=fmt)
+            w_win = self.movmean if need_dyn else 1
+            # O(1) sliding window deque for dynamic movmean > 1: decodes each source frame at most once
+            win_q = collections.deque()
+            win_acc = np.zeros((self.H, self.W), np.float64) if (need_dyn and w_win > 1) else None
+            cur_lo = cur_hi = None
+            steps_since_reset = 0
+            sep = np.zeros((self.H, sep_w, 3), np.uint8) if side else None
+
+            def get_frame(idx):
+                f_ = self.store.get(idx) if self.store is not None else None
+                return self.frame(idx) if f_ is None else f_
+
+            for i, k in enumerate(range(k0, k1 + 1)):
+                if prog is not None:
+                    if prog.wasCanceled():
+                        writer.abort()
+                        return False
+                    if i % 5 == 0 or i == total - 1:
+                        prog.setValue(i)
+                        prog.setLabelText(tr('Exporting video (%d / %d) ...') % (i + 1, total))
+                        QtWidgets.QApplication.processEvents()
+
+                if need_dyn and w_win > 1:
+                    lo, hi = sio.movmean_window(k, w_win, self.N)
+                    if cur_hi is None:
+                        cur_lo = cur_hi = lo
+                    while cur_hi < hi:
+                        fr_ = get_frame(cur_hi)
+                        win_acc += sio.lum(fr_)
+                        win_q.append((cur_hi, fr_))
+                        cur_hi += 1
+                    while cur_lo < lo:
+                        _, old_fr = win_q.popleft()
+                        win_acc -= sio.lum(old_fr)
+                        cur_lo += 1
+                    steps_since_reset += 1
+                    if steps_since_reset >= 500:
+                        win_acc.fill(0.0)
+                        for _, qf in win_q:
+                            win_acc += sio.lum(qf)
+                        steps_since_reset = 0
+                    d = (win_acc / float(hi - lo) - self.tmean).astype(np.float32)
+                    proc_rgb = self._scalar_to_rgb8(d, clim, lut)
+                    if side:
+                        f_cur = win_q[k - cur_lo][1]
+                        out_rgb = np.concatenate((self._raw_to_rgb8(f_cur), sep, proc_rgb), axis=1)
+                    else:
+                        out_rgb = proc_rgb
+                else:
+                    f_cur = get_frame(k)
+                    if content == 'original':
+                        out_rgb = self._raw_to_rgb8(f_cur)
+                    elif need_rel:
+                        d = self._dff(f_cur, self.F0, self.F0ok)
+                        proc_rgb = self._scalar_to_rgb8(d, clim, lut)
+                        out_rgb = np.concatenate((self._raw_to_rgb8(f_cur), sep, proc_rgb), axis=1) if side else proc_rgb
+                    else:
+                        d = np.subtract(sio.lum(f_cur), self.tmean, dtype=np.float32)
+                        proc_rgb = self._scalar_to_rgb8(d, clim, lut)
+                        out_rgb = np.concatenate((self._raw_to_rgb8(f_cur), sep, proc_rgb), axis=1) if side else proc_rgb
+
+                writer.write(out_rgb)
+
+            writer.close()
+            writer = None
+        except Exception as e:
+            if writer is not None:
+                writer.abort()
+            self.msg(tr('Cannot write %s:\n%s') % (path, e))
+            return False
+        finally:
+            if prog is not None:
+                prog.close()
+
+        self.info.setText(tr('Video written: %s') % path)
+        QtCore.QTimer.singleShot(4000, self._info_text)
+        return True
 
     def closeEvent(self, ev):
         self.stop()

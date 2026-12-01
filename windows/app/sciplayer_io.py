@@ -649,3 +649,111 @@ def robust_abs_percentile(vals, pct=99.5, max_samples=2000000):
     s.sort()
     idx = max(0, min(s.size - 1, int(np.ceil((pct / 100.0) * s.size)) - 1))
     return float(s[idx])
+
+
+VIDEO_EXPORT_FORMATS = [
+    ('mp4', 'MP4 (H.264 / MPEG-4)', '.mp4'),
+    ('mjpeg', 'AVI (Motion JPEG)', '.avi'),
+    ('raw', 'AVI (Uncompressed)', '.avi'),
+    ('ffv1', 'AVI (Lossless FFV1)', '.avi'),
+]
+
+
+class VideoExporter:
+    """Writes RGB24 uint8 frames to MP4 or AVI using only LGPL FFmpeg encoders bundled in PyAV."""
+
+    def __init__(self, path, width, height, fps, fmt='mp4'):
+        import fractions
+        import av
+        self.av = av
+        self.path = path
+        self.src_w = int(width)
+        self.src_h = int(height)
+        self.fmt = fmt
+        fps_val = float(fps) if (fps is not None and np.isfinite(fps) and float(fps) > 0) else 10.0
+        rate = fractions.Fraction(fps_val).limit_denominator(10000)
+        if rate <= 0:
+            rate = fractions.Fraction(10, 1)
+
+        if fmt == 'mp4':
+            candidates = [('libopenh264', 'yuv420p', True), ('mpeg4', 'yuv420p', True)]
+            if self.src_w > 3840 or self.src_h > 2160:
+                candidates = [('mpeg4', 'yuv420p', True)]
+        elif fmt == 'mjpeg':
+            candidates = [('mjpeg', 'yuvj420p', True)]
+        elif fmt == 'raw':
+            candidates = [('rawvideo', 'bgr24', False)]
+        elif fmt == 'ffv1':
+            candidates = [('ffv1', 'bgr0', False)]
+        else:
+            candidates = [('mpeg4', 'yuv420p', True)]
+
+        last_err = None
+        self.container = None
+        self.stream = None
+        self.out_w = self.src_w
+        self.out_h = self.src_h
+        for codec, pfmt, need_even in candidates:
+            c = None
+            try:
+                w = self.src_w + (self.src_w % 2) if need_even else self.src_w
+                h = self.src_h + (self.src_h % 2) if need_even else self.src_h
+                c = av.open(path, 'w')
+                s = c.add_stream(codec, rate=rate)
+                s.width, s.height, s.pix_fmt = w, h, pfmt
+                if codec == 'libopenh264':
+                    s.bit_rate = min(50_000_000, max(2_000_000, int(w * h * fps_val * 0.12)))
+                elif codec in ('mpeg4', 'mjpeg'):
+                    s.options = {'qscale:v': '3'}
+                s.codec_context.open()
+                self.container, self.stream = c, s
+                self.out_w, self.out_h = w, h
+                self.codec = codec
+                break
+            except Exception as e:
+                last_err = e
+                if c is not None:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+        if self.container is None:
+            raise ReadError('Could not open video writer for %s: %s' % (path, last_err))
+
+    def write(self, rgb):
+        """Write one [H x W x 3] uint8 RGB frame."""
+        if rgb.dtype != np.uint8:
+            rgb = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
+        if rgb.shape[0] != self.out_h or rgb.shape[1] != self.out_w:
+            pad = np.zeros((self.out_h, self.out_w, 3), np.uint8)
+            h = min(self.out_h, rgb.shape[0])
+            w = min(self.out_w, rgb.shape[1])
+            pad[:h, :w] = rgb[:h, :w]
+            rgb = pad
+        elif not rgb.flags['C_CONTIGUOUS']:
+            rgb = np.ascontiguousarray(rgb)
+        vf = self.av.VideoFrame.from_ndarray(rgb, format='rgb24')
+        for pkt in self.stream.encode(vf):
+            self.container.mux(pkt)
+
+    def close(self):
+        if self.container is not None:
+            try:
+                for pkt in self.stream.encode():
+                    self.container.mux(pkt)
+            finally:
+                self.container.close()
+                self.container = None
+
+    def abort(self):
+        if self.container is not None:
+            try:
+                self.container.close()
+            except Exception:
+                pass
+            self.container = None
+        try:
+            if os.path.isfile(self.path):
+                os.remove(self.path)
+        except OSError:
+            pass

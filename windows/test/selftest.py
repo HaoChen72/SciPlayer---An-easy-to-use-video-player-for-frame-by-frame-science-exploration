@@ -104,6 +104,16 @@ hdr = L[4].split(','); row = L[5 + 80].split(',')
 chk(L[1].startswith('% ROI 1 outline x:') and hdr[:4] == ['frame', 'recorded_frame', 'time_s', 'whole_frame_mean'] and len(L) == 5 + 120, 'CSV layout')
 chk(abs(float(row[3]) - tr[80]) < 1e-3 and abs(float(row[2]) - 4.0) < 1e-9, 'CSV values')
 w.goto(80); chk(w.save_view(os.path.join(TMP, 'view_rel.png')) and os.path.getsize(os.path.join(TMP, 'view_rel.png')) > 20000, 'save view PNG')
+# --- export dropdown menu & processed video export (original, dF/F, dynamic + movmean, side-by-side)
+chk(w.b_export.menu() is w.m_export and len(w.m_export.actions()) == 3, 'Export dropdown has CSV, PNG and Video actions')
+v_dyn = os.path.join(TMP, 'out_dyn.avi')
+w.set_view('dynamic'); w.set_movmean(3); app.processEvents()
+chk(w.export_video(v_dyn, content='dynamic', fmt='raw', first=10, last=29, fps=20) and os.path.getsize(v_dyn) > 10000,
+    'export processed dynamic video (Uncompressed AVI, 20 frames)')
+v_mp4 = os.path.join(TMP, 'out_side.mp4')
+chk(w.export_video(v_mp4, content='dynamic_side', fmt='mp4', first=1, last=15, fps=20) and os.path.getsize(v_mp4) > 1000,
+    'export side-by-side dynamic video (MP4)')
+w.set_movmean(1); w.set_view('relative'); w.goto(80); app.processEvents()
 # --- brightness and contrast: how the original is drawn, never its values
 im1, im2, f80 = w.img1.image.copy(), w.img2.image.copy(), w.frame(80).copy()
 ys = [r['y'].copy() for r in w.trace_rows]; csv0 = open(os.path.join(TMP, 'tr.csv')).read()

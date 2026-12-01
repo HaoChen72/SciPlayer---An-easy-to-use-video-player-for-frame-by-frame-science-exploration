@@ -50,13 +50,14 @@ function varargout = sciplayer(varargin)
 %     'draw', 'rect' | 'freehand', PATH  (the mouse path, [n x 2] frame pixels:
 %                             press at the first point, release at the last)
 %     'remove_roi', k         'export', csv_file     'save_view', png_file
-%     'play', n_frames        'state' (returns the state, without the data)
+%     'export_video', file [, content, profile]      'play', n_frames
+%     'state' (returns the state, without the data)
 %     'answers', {a1, a2, ...} (answers for the next dialogs, in order)
 %
 %   Base MATLAB only (no toolbox). Runs under Octave as well (video files
 %   need Octave's video package there).
 %
-%   SciPlayer 2.0.0
+%   SciPlayer 2.1.0
 
 if nargin >= 2 && local_is_fig(varargin{1}) && ischar(varargin{2})
     out = local_command(varargin{1}, lower(varargin{2}), varargin(3:end));
@@ -102,8 +103,10 @@ h.fps = uicontrol(fig, 'Style', 'edit', 'Units', 'normalized', 'Position', [0.66
     'Callback', @(s_, e_) local_set_fps(fig, str2double(get(s_, 'String'))), ...
     'TooltipString', ['the recording''s frame rate: sets the time axis and the playback speed (Play runs in real time); ' ...
     'empty = frame numbers, playback at 10 frames/s (the video''s own rate is filled in when it has one)']);
-h.export = btn([0.735 0.955 0.125 0.036], 'Export traces (CSV)', @(s_, e_) local_export(fig, ''));
-h.save = btn([0.866 0.955 0.126 0.036], 'Save view (PNG)', @(s_, e_) local_save_view(fig, ''));
+h.export = uicontrol(fig, 'Style', 'popupmenu', 'Units', 'normalized', 'Position', [0.745 0.955 0.247 0.036], ...
+    'String', {'Export...', 'Traces (CSV)...', 'Current view (PNG)...', 'Processed video...'}, 'Value', 1, ...
+    'TooltipString', 'export traces (CSV), current view (PNG), or processed video (AVI / MP4)', ...
+    'Callback', @(s_, e_) local_export_menu(fig, s_));
 % ---- row 2: view, baseline, moving avg, ROIs ---------------------------------
 txt([0.008 0.909 0.034 0.034], 'View:');
 h.view = uicontrol(fig, 'Style', 'popupmenu', 'Units', 'normalized', 'Position', [0.042 0.913 0.160 0.036], ...
@@ -1045,6 +1048,125 @@ end
 drawnow; fr = getframe(fig); imwrite(fr.cdata, file);
 end
 
+function local_export_menu(fig, src)
+v = get(src, 'Value');
+set(src, 'Value', 1);
+switch v
+    case 2, local_export(fig, '');
+    case 3, local_save_view(fig, '');
+    case 4, local_export_video(fig, '', '', '');
+end
+end
+
+function local_export_video(fig, file, content, profile)
+% export any processed video (original, relative dF/F, dynamic mean-sub + movmean, or side-by-side)
+S = getappdata(fig, 'S'); if ~S.loaded, return; end
+local_stop(fig);
+if nargin < 3, content = ''; end
+if nargin < 4, profile = ''; end
+if isempty(content)
+    if isempty(file)
+        opts = {'original', 'relative', 'relative_side', 'dynamic', 'dynamic_side'};
+        labels = {'Original (with display scale)', 'Relative change (dF/F)', 'Side-by-side (Original | Relative change)', ...
+            sprintf('Dynamic (mean-sub, movmean=%d)', S.movmean), 'Side-by-side (Original | Dynamic)'};
+        if strcmp(S.view, 'dynamic'), ord = [4 5 2 3 1];
+        elseif strcmp(S.view, 'relative'), ord = [2 3 4 5 1];
+        else, ord = [1 2 3 4 5]; end
+        k = local_ask(fig, 'list', 'Which processed video to export?', labels(ord));
+        if isempty(k), return; end
+        content = opts{ord(k)};
+    else
+        content = S.view;
+    end
+end
+need_rel = strcmp(content, 'relative') || strcmp(content, 'relative_side');
+need_dyn = strcmp(content, 'dynamic') || strcmp(content, 'dynamic_side');
+side = strcmp(content, 'relative_side') || strcmp(content, 'dynamic_side');
+if need_rel && isempty(S.F0), local_set_baseline(fig, S.base_str); S = getappdata(fig, 'S'); end
+if need_dyn && isempty(S.tmean), local_ensure_tmean(fig); S = getappdata(fig, 'S'); end
+if isempty(file)
+    [p, b] = fileparts(S.file);
+    switch content
+        case 'original', tag = 'original';
+        case 'relative', tag = 'dff';
+        case 'relative_side', tag = 'dff_sidebyside';
+        case 'dynamic', tag = sprintf('dynamic_movmean%d', S.movmean);
+        case 'dynamic_side', tag = sprintf('dynamic_movmean%d_sidebyside', S.movmean);
+    end
+    [fn, pth, fi] = uiputfile({'*.mp4', 'MPEG-4 (*.mp4)'; '*.avi', 'Motion JPEG AVI (*.avi)'; '*.avi', 'Uncompressed AVI (*.avi)'}, ...
+        'Save processed video', fullfile(p, [b '_' tag '.mp4']));
+    if isequal(fn, 0), return; end
+    file = fullfile(pth, fn);
+    if isempty(profile)
+        if fi == 1, profile = 'MPEG-4'; elseif fi == 3, profile = 'Uncompressed AVI'; else, profile = 'Motion JPEG AVI'; end
+    end
+elseif isempty(profile)
+    [~, ~, ext] = fileparts(file);
+    if strcmpi(ext, '.mp4'), profile = 'MPEG-4'; else, profile = 'Motion JPEG AVI'; end
+end
+fps = local_play_rate(S);
+cm = []; clim = [0 1];
+if need_rel, cm = uint8(round(255 * local_cmap(S.cmap_rel, 256))); clim = S.clim_dff;
+elseif need_dyn, cm = uint8(round(255 * local_cmap(S.cmap_dyn, 256))); clim = S.clim_dyn; end
+wb = []; try, wb = waitbar(0, sprintf('Exporting video (0 / %d) ...', S.N), 'Name', 'SciPlayer'); catch, end
+cleaner = onCleanup(@() local_close_wb(wb));
+try
+    vw = VideoWriter(file, profile);
+    vw.FrameRate = fps;
+    open(vw);
+catch e
+    local_msg(fig, sprintf('Cannot write %s:\n%s', file, e.message)); return;
+end
+vclean = onCleanup(@() local_close_vw(vw));
+sep = zeros(S.H, 4, 3, 'uint8');
+for k = 1:S.N
+    if need_rel || need_dyn
+        if need_rel
+            d = (local_lum(local_frame(S, k)) - S.F0) ./ S.F0 * 100; d(~S.F0ok) = NaN;
+        else
+            d = local_dyn_frame(S, k);
+        end
+        proc = local_scalar_rgb8(d, clim, cm);
+        if side, rgb = [local_raw_rgb8(S, k), sep, proc]; else, rgb = proc; end
+    else
+        rgb = local_raw_rgb8(S, k);
+    end
+    writeVideo(vw, rgb);
+    if mod(k, 10) == 0 || k == S.N
+        if ~isempty(wb) && ~ishghandle(wb), break; end
+        local_wb(wb, k / S.N);
+    end
+end
+close(vw);
+set(S.h.info, 'String', sprintf('Video written: %s', file));
+end
+
+function rgb = local_raw_rgb8(S, k)
+f = local_frame(S, k);
+if S.is_rgb
+    if isa(f, 'uint8'), rgb = f; else, t = (single(f) - S.clim_raw(1)) / max(eps, diff(S.clim_raw)); rgb = uint8(round(255 * min(1, max(0, t)))); end
+else
+    t = (single(f) - S.clim_raw(1)) / max(eps, diff(S.clim_raw));
+    g8 = uint8(round(255 * min(1, max(0, t))));
+    rgb = repmat(g8, 1, 1, 3);
+end
+end
+
+function rgb = local_scalar_rgb8(d, clim, cm)
+bad = ~isfinite(d);
+d(bad) = clim(1);
+t = min(1, max(0, (double(d) - clim(1)) / max(eps, clim(2) - clim(1))));
+idx = min(size(cm, 1), max(1, round(t * (size(cm, 1) - 1)) + 1));
+rgb = reshape(cm(idx(:), :), [size(d, 1), size(d, 2), 3]);
+if any(bad(:))
+    for ch = 1:3, plane = rgb(:, :, ch); plane(bad) = 0; rgb(:, :, ch) = plane; end
+end
+end
+
+function local_close_vw(vw)
+try, close(vw); catch, end
+end
+
 % =========================================================================
 % scripting interface
 % =========================================================================
@@ -1065,6 +1187,11 @@ switch cmd
     case 'remove_roi', local_remove_roi(fig, a{1});
     case 'export', local_export(fig, a{1});
     case 'save_view', local_save_view(fig, a{1});
+    case 'export_video'
+        c_ = ''; pr_ = '';
+        if numel(a) >= 2, c_ = a{2}; end
+        if numel(a) >= 3, pr_ = a{3}; end
+        local_export_video(fig, a{1}, c_, pr_);
     case 'play', local_play(fig, a{1});
     case 'answers', S = getappdata(fig, 'S'); S.answers = a{1}; setappdata(fig, 'S', S);
     case 'state', S = getappdata(fig, 'S'); if isfield(S, 'data'), S = rmfield(S, 'data'); end; out = S;
@@ -1103,7 +1230,7 @@ end
 % =========================================================================
 function local_enable(fig, st)
 S = getappdata(fig, 'S'); h = S.h;
-for c = {'export', 'save', 'view', 'base_lbl', 'base', 'movmean_lbl', 'movmean', 'range', 'cmap', 'roi_rect', 'roi_free', 'roi_del', 'prev', 'next', 'frame', 'play', 'loop', 'fps', 'slider', 'range_lbl', 'cmap_lbl'}
+for c = {'export', 'view', 'base_lbl', 'base', 'movmean_lbl', 'movmean', 'range', 'cmap', 'roi_rect', 'roi_free', 'roi_del', 'prev', 'next', 'frame', 'play', 'loop', 'fps', 'slider', 'range_lbl', 'cmap_lbl'}
     set(h.(c{1}), 'Enable', st);
 end
 end
